@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neontape"
+version = "0.1.0"
+description = "Paper-trading simulator: an AI trades crypto with virtual USD on live Binance data, fees included. No real money."
+readme = "DESIGN.md"
+requires-python = ">=3.12"
+# Runtime dependencies are added by the milestone that first needs them
+# (websockets/httpx in M1, anthropic in M4, rich in M5, fastapi in M6).
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["mypy>=1.13"]
+
+[project.scripts]
+neontape = "neontape.main:main"
+
+[tool.setuptools.packages.find]
+include = ["neontape*"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
