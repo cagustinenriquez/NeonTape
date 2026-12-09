@@ -12,7 +12,11 @@ from decimal import Decimal
 from neontape.domain.market import Candle, FeedStatus, Quote, SymbolRules, Trade
 from neontape.ports.outbound import MarketEventSink
 
-START_PRICES = {"BTCUSDT": 50_000.0, "ETHUSDT": 3_000.0}
+START_PRICES = {"BTCUSDT": 50_000.0, "ETHUSDT": 1_500.0, "SOLUSDT": 90.0, "XRPUSDT": 1.2, "BNBUSDT": 600.0}
+# Mock ranking by volume, including coins the filters must drop (stablecoins, a tokenized stock).
+MOCK_RANKING = ["USDC", "BTC", "ETH", "SOL", "XRP", "USD1", "NVDAB", "BNB", "DOGE", "ADA", "TRX",
+                "LINK", "AVAX", "SUI", "LTC", "DOT"]
+MOCK_TAGS = {"USDC": frozenset({"stablecoin"}), "USD1": frozenset({"stablecoin"}), "NVDAB": frozenset({"bStocks"})}
 MINUTE_MS = 60_000
 
 
@@ -82,6 +86,12 @@ class MockExchangeRules:
     def __init__(self, quote_asset: str = "USDT"):
         self._quote = quote_asset
 
+    async def quote_volumes_24h(self, quote_asset: str) -> dict[str, Decimal]:
+        return {b + quote_asset: Decimal(2_000_000_000 // (i + 1)) for i, b in enumerate(MOCK_RANKING)}
+
+    async def asset_tags(self) -> dict[str, frozenset[str]]:
+        return dict(MOCK_TAGS)
+
     async def rules(self, symbols: Sequence[str]) -> dict[str, SymbolRules]:
         return {s: SymbolRules(s, s.removesuffix(self._quote), self._quote, True,
                                tick_size=Decimal("0.01"), step_size=Decimal("0.00001"),
@@ -89,10 +99,16 @@ class MockExchangeRules:
                 for s in symbols}
 
 
+class MockCoinList:
+    async def ranked_coins(self, limit: int) -> list[str]:
+        return MOCK_RANKING[:limit]
+
+
 class MockMarket:
     def __init__(self, quote_asset: str = "USDT"):
         self.feed = MockMarketFeed()
         self.rules = MockExchangeRules(quote_asset)
+        self.coin_list = MockCoinList()
 
     async def aclose(self) -> None:
         pass

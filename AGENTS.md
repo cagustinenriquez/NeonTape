@@ -10,8 +10,9 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 
 ## Current state
 
-- M0 (foundations) and M1 (market data) are done. `neontape run` checks the plan, then streams live Binance prices (or mock prices with `--mock`) into `MarketState` and logs a status line every 10 seconds. Nothing trades yet.
-- Market data code: `domain/market.py` (types), `ports/outbound.py` (`MarketDataFeed`, `ExchangeRulesProvider`), `application/market_state.py` and `market_data.py`, `adapters/market/binance.py` and `mock.py`.
+- M0 (foundations), M1 (market data) and M1b (coin universe, trading style, goal) are done. `neontape run` checks the plan, picks the coins to trade (DESIGN.md 4.1), streams their live prices (or mock prices with `--mock`) into `MarketState`, refreshes the coin list, and logs a status block every 30 seconds. Nothing trades yet.
+- Market data code: `domain/market.py` (types), `ports/outbound.py` (`MarketDataFeed`, `ExchangeRulesProvider`, `CoinListProvider`, `Clock`), `application/market_state.py` and `market_data.py`, `adapters/market/binance.py`, `coin_lists.py` and `mock.py`.
+- Universe, style and goal: `domain/universe.py` (filters), `domain/strategy.py` (style presets), `domain/plan.py`, `application/universe.py`, `config.py`.
 - Milestone status: DESIGN.md, section 13.
 - There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 

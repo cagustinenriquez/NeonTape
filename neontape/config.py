@@ -21,16 +21,24 @@ from neontape.domain.plan import (
     AIBudget,
     ApprovalMode,
     ApprovalSettings,
+    Benchmark,
     Endpoint,
+    ExitMethod,
     FeeSettings,
+    GoalSettings,
     KillSwitchAction,
     MarketSettings,
     OnEnd,
     Plan,
     RiskSettings,
     RunSettings,
+    StrategySettings,
+    Style,
     TriggerSettings,
+    UniverseSettings,
+    UniverseSource,
 )
+from neontape.domain.strategy import PRESETS
 
 T = TypeVar("T")
 E = TypeVar("E", bound=StrEnum)
@@ -38,7 +46,8 @@ E = TypeVar("E", bound=StrEnum)
 UNTIL_STOPPED = "until-stopped"
 BINANCE_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d")
 UI_NAMES = ("terminal", "web")
-_DURATION_RE = re.compile(r"^(\d+)([mh])$")
+_SPAN_RE = re.compile(r"^(\d+)([mhd])$")
+_SPAN_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1)}
 
 
 class AIProvider(StrEnum):
@@ -84,23 +93,40 @@ class PlanError(Exception):
 
 # --- small parsers, shared with the CLI ---------------------------------------
 
-def parse_duration(text: str) -> timedelta | None:
-    """'until-stopped' -> None; '15m' -> 15 minutes; '8h' -> 8 hours."""
+def parse_span(text: str, *, allow_zero: bool = False) -> timedelta:
+    """'15m', '8h', '14d' -> timedelta ('0' too when allow_zero)."""
     t = text.strip().lower()
-    if t == UNTIL_STOPPED:
-        return None
-    m = _DURATION_RE.match(t)
+    if allow_zero and t == "0":
+        return timedelta(0)
+    m = _SPAN_RE.match(t)
     if m is None or int(m[1]) == 0:
-        raise ValueError(f"use '{UNTIL_STOPPED}' or a number followed by m or h (15m, 30m, 1h, 6h, 8h, ...)")
-    n = int(m[1])
-    return timedelta(minutes=n) if m[2] == "m" else timedelta(hours=n)
+        raise ValueError("use a number followed by m, h or d (e.g. 30m, 4h, 14d)"
+                         + (", or 0" if allow_zero else ""))
+    return int(m[1]) * _SPAN_UNITS[m[2]]
+
+
+def parse_duration(text: str) -> timedelta | None:
+    """Run length: 'until-stopped' -> None, otherwise a span ('15m', '8h', '7d')."""
+    if text.strip().lower() == UNTIL_STOPPED:
+        return None
+    try:
+        return parse_span(text)
+    except ValueError:
+        raise ValueError(f"use '{UNTIL_STOPPED}' or a number followed by m, h or d "
+                         "(15m, 30m, 1h, 6h, 8h, 7d, ...)") from None
+
+
+def format_span(d: timedelta) -> str:
+    minutes = int(d.total_seconds()) // 60
+    if minutes == 0:
+        return "0"
+    if minutes % 1440 == 0:
+        return f"{minutes // 1440}d"
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
 
 
 def format_duration(d: timedelta | None) -> str:
-    if d is None:
-        return UNTIL_STOPPED
-    minutes = int(d.total_seconds()) // 60
-    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+    return UNTIL_STOPPED if d is None else format_span(d)
 
 
 def parse_ui(text: str) -> tuple[bool, bool]:
@@ -174,6 +200,20 @@ def _duration(v: Any) -> timedelta | None:
     return parse_duration(_str(v))
 
 
+def _span(v: Any) -> timedelta:
+    return parse_span(_str(v))
+
+
+def _span_or_zero(v: Any) -> timedelta:
+    return parse_span(str(v) if v == 0 else _str(v), allow_zero=True)
+
+
+def _symbol_list(v: Any) -> tuple[str, ...]:
+    if not isinstance(v, list) or not all(isinstance(s, str) for s in v):
+        raise TypeError('must be a list of strings, e.g. ["SOLUSDT"]')
+    return tuple(s.strip().upper() for s in v)
+
+
 # --- reading sections ---------------------------------------------------------
 
 class _Reader:
@@ -213,6 +253,9 @@ class _Section:
             self._problem(key, value, f"must be {rule}")
             return convert(default)
         return result
+
+    def has(self, key: str) -> bool:
+        return key in self._raw
 
     def done(self) -> None:
         for key in sorted(set(self._raw) - self._used):
@@ -255,10 +298,42 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     s.done()
 
     s = r.section("market")
-    market = MarketSettings(
-        symbols=s.get("symbols", ["BTCUSDT", "ETHUSDT"], _symbols),
-        endpoint=s.get("endpoint", "binance", _enum(Endpoint)),
+    if s.has("symbols"):
+        s.get("symbols", [], lambda v: v)
+        r.problems.append('market.symbols: moved to [universe]; use source = "fixed" and symbols = [...] there')
+    market = MarketSettings(endpoint=s.get("endpoint", "binance", _enum(Endpoint)))
+    s.done()
+
+    s = r.section("universe")
+    universe = UniverseSettings(
+        source=s.get("source", "binance_volume", _enum(UniverseSource)),
+        top_n=s.get("top_n", 10, _int, lambda n: 1 <= n <= 50, "between 1 and 50"),
+        min_volume_usd=s.get("min_volume_usd", "50000000", _decimal, lambda d: d >= 0, "0 or more"),
+        include=s.get("include", [], _symbol_list),
+        exclude=s.get("exclude", [], _symbol_list),
+        refresh=s.get("refresh", "24h", _span, lambda t: t >= timedelta(hours=1), "at least 1h"),
+        symbols=s.get("symbols", [], _symbol_list),
     )
+    s.done()
+
+    s = r.section("strategy")
+    style = s.get("style", "swing", _enum(Style))
+    preset = PRESETS[style]
+    strategy = StrategySettings(
+        style=style,
+        min_hold=s.get("min_hold", format_span(preset.min_hold), _span_or_zero),
+        max_hold=s.get("max_hold", format_span(preset.max_hold), _span),
+        exit=s.get("exit", preset.exit.value, _enum(ExitMethod)),
+        take_profit_guidance=preset.take_profit_guidance,
+        min_run=preset.min_run,
+    )
+    s.done()
+
+    s = r.section("goal")
+    benchmark = s.get("benchmark", "beat_hold", _enum(Benchmark))
+    target_pct = s.get("target_pct", None, lambda v: None if v is None else _decimal(v),
+                       lambda d: d is None or d > 0, "greater than 0")
+    goal = GoalSettings(benchmark=benchmark, target_pct=target_pct)
     s.done()
 
     s = r.section("fees")
@@ -281,12 +356,13 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     )
     s.done()
 
-    s = r.section("triggers")
+    s = r.section("triggers")      # defaults come from the style (DESIGN.md 7.1)
     triggers = TriggerSettings(
-        candle_close=s.get("candle_close", "15m", _one_of(*BINANCE_INTERVALS)),
-        price_move_pct=s.get("price_move_pct", "1.0", _decimal, lambda d: 0 < d <= 100,
-                             "greater than 0 and at most 100"),
-        heartbeat_minutes=s.get("heartbeat_minutes", 60, _int, _positive_int, "greater than 0"),
+        candle_close=s.get("candle_close", preset.candle_close, _one_of(*BINANCE_INTERVALS)),
+        price_move_pct=s.get("price_move_pct", str(preset.price_move_pct), _decimal,
+                             lambda d: 0 < d <= 100, "greater than 0 and at most 100"),
+        heartbeat_minutes=s.get("heartbeat_minutes", preset.heartbeat_minutes, _int, _positive_int,
+                                "greater than 0"),
     )
     s.done()
 
@@ -304,10 +380,11 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
         min_cash_reserve_pct=s.get("min_cash_reserve_pct", "10", _decimal,
                                    lambda d: 0 <= d < 100, "at least 0 and less than 100"),
         require_stop_loss=s.get("require_stop_loss", True, _bool),
-        max_stop_loss_pct=s.get("max_stop_loss_pct", "5", _decimal,
+        max_stop_loss_pct=s.get("max_stop_loss_pct", str(preset.max_stop_loss_pct), _decimal,
                                 lambda d: 0 < d < 100, "greater than 0 and less than 100"),
         min_profit_to_cost_ratio=s.get("min_profit_to_cost_ratio", "2", _decimal, lambda d: d >= 1, "1 or more"),
-        max_orders_per_hour=s.get("max_orders_per_hour", 6, _int, _positive_int, "greater than 0"),
+        max_orders_per_hour=s.get("max_orders_per_hour", preset.max_orders_per_hour, _int, _positive_int,
+                                  "greater than 0"),
         daily_loss_limit_pct=s.get("daily_loss_limit_pct", "3", _decimal, *_pct(0, 100)),
         max_drawdown_pct=s.get("max_drawdown_pct", "20", _decimal, *_pct(0, 100)),
         on_kill_switch=s.get("on_kill_switch", "stop_buying", _enum(KillSwitchAction)),
@@ -332,18 +409,30 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     r.check_unknown_sections()
 
     # Rules that involve more than one setting.
-    for sym in market.symbols:
-        if not sym.isalnum() or not sym.endswith(account.quote_asset) or sym == account.quote_asset:
-            r.problems.append(f"market.symbols: {sym!r} must be a coin traded against "
-                              f"{account.quote_asset}, e.g. BTC{account.quote_asset}")
-    if len(set(market.symbols)) != len(market.symbols):
-        r.problems.append("market.symbols: contains duplicates")
+    q = account.quote_asset
+    for key, values in (("symbols", universe.symbols), ("include", universe.include), ("exclude", universe.exclude)):
+        for sym in values:
+            if not sym.isalnum() or not sym.endswith(q) or sym == q:
+                r.problems.append(f"universe.{key}: {sym!r} must be a coin traded against {q}, e.g. BTC{q}")
+        if len(set(values)) != len(values):
+            r.problems.append(f"universe.{key}: contains duplicates")
+    if universe.source == UniverseSource.FIXED and not universe.symbols:
+        r.problems.append('universe.symbols: required when source = "fixed"')
+    if universe.source != UniverseSource.FIXED and universe.symbols:
+        r.problems.append('universe.symbols: only used when source = "fixed" (use include to add coins)')
+    if strategy.min_hold >= strategy.max_hold:
+        r.problems.append("strategy.min_hold must be shorter than strategy.max_hold")
+    if goal.benchmark == Benchmark.TARGET and goal.target_pct is None:
+        r.problems.append('goal.target_pct: required when benchmark = "target"')
+    if goal.benchmark != Benchmark.TARGET and goal.target_pct is not None:
+        r.problems.append('goal.target_pct: only used when benchmark = "target"')
     if risk.max_trade_pct > risk.max_position_pct:
         r.problems.append("risk.max_trade_pct must not be larger than risk.max_position_pct")
 
     if r.problems:
         raise PlanError(source, r.problems)
 
-    plan = Plan(account=account, market=market, fees=fees, ai_budget=ai_budget,
+    plan = Plan(account=account, market=market, universe=universe, strategy=strategy, goal=goal,
+                fees=fees, ai_budget=ai_budget,
                 triggers=triggers, approval=approval, risk=risk, run=run)
     return AppConfig(plan=plan, ai=ai, ui=ui)

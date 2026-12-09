@@ -73,12 +73,12 @@ At the start of each run, and then every `refresh` interval, NeonTape builds the
    |---|---|---|---|
    | **binance_volume** (default) | 24h trading volume on Binance (`/api/v3/ticker/24hr`) | no | Every coin is guaranteed to be tradable on Binance and liquid, so simulated fills are realistic. |
    | **coinmarketcap** | market capitalization | yes: free key in the env var `CMC_API_KEY` | Favours large, established coins. |
-   | **coingecko** | market capitalization | yes: free demo key in the env var `COINGECKO_API_KEY` | An alternative to CoinMarketCap. |
+   | **coingecko** | market capitalization | no; an optional demo key in `COINGECKO_API_KEY` raises the rate limit | An alternative to CoinMarketCap. |
    | **fixed** | your own list (`symbols`) | no | No automatic selection. |
 
 2. **Keep only coins that can be traded:** coins with a `<COIN>USDT` pair in `TRADING` status on Binance. Coins from CoinMarketCap or CoinGecko that Binance doesn't list are skipped.
-3. **Filter out unsuitable coins:** stablecoins (USDC, FDUSD, TUSD, DAI, …), leveraged tokens (…UP, …DOWN), coins below `min_volume_usd` of daily volume, and anything in `exclude`.
-4. **Add everything in `include`**, even if it isn't in the top list. Then **keep the top `top_n`**.
+3. **Filter out unsuitable coins:** stablecoins (USDC, USD1, …), tokenized stocks (Binance `bStocks`, e.g. NVDAB), leveraged tokens (…UP, …DOWN), coins below `min_volume_usd` of daily **Binance** volume (for every source, because Binance is where fills are simulated), and anything in `exclude`. Stablecoins and stocks are recognised by the tags on Binance's public asset list, with a built-in stablecoin list as a fallback.
+4. **Add everything in `include`**, even if it isn't in the top list. Then **keep the top `top_n`**. Coins you name yourself (`include`, or `symbols` for `fixed`) skip the filters; a warning is logged if one of them is a stablecoin or stock. If fewer than `top_n` coins pass, the run says so.
 
 When the universe changes during a run, coins you still hold stay tracked until they are sold; the AI only stops buying them. API keys always come from environment variables, never from `plan.toml` (AGENTS.md, rule 8).
 
@@ -364,7 +364,7 @@ python -m neontape run --plan plan.toml --duration 15m
                                          --duration until-stopped     # default
 ```
 
-- Accepts `until-stopped` or any length written as a number plus `m` or `h` (for example `15m`, `1h`, `8h`, `90m`). The values above are the common ones.
+- Accepts `until-stopped` or any length written as a number plus `m`, `h` or `d` (for example `15m`, `1h`, `8h`, `90m`, `7d`). The values above are the common ones.
 - The default comes from `[run] duration` in `plan.toml`; the flag overrides it.
 - **until-stopped** runs until you stop it with Ctrl+C, the `stop` command in the terminal UI, or the Stop button in the web UI.
 - The UIs show the time remaining.
@@ -382,7 +382,7 @@ python -m neontape run --plan plan.toml --duration 15m
 |---|---|---|---|
 | M0 | Foundations | `pyproject.toml`, package layout, plan loading and validation, `neontape run` command, git (tests deferred, D13) | done |
 | M1 | Market data | Live Binance trades, quotes and 1m candles in `MarketState`, `exchangeInfo` filters, mock feed, candle backfill after reconnects; `--duration` ends the run (the session report comes in M2) | done |
-| M1b | Universe, style and goal | `[universe]` with all four sources, `[strategy]` presets and overrides, `[goal]` in the plan; the run streams the universe's coins and refreshes it | todo |
+| M1b | Universe, style and goal | `[universe]` with all four sources, `[strategy]` presets and overrides, `[goal]` in the plan; the run streams the universe's coins and refreshes it | done |
 | M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | todo |
 | M3 | Risk | All rules in section 7, including `min_hold`, `max_hold` and the three exit methods (7.2), stop-loss and take-profit, kill switch | todo |
 | M4 | AI decisions | Triggers, snapshot, Claude adapter, cost tracking, auto and manual approval | todo |
@@ -416,12 +416,13 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D17 | 2026-12-09 | Holding rules `min_hold` and `max_hold` and three exit methods (fixed, trailing, ai_decides) are enforced in code (section 7.2). |
 | D18 | 2026-12-09 | Earnings means the result after trading fees and AI cost. There are three benchmarks (beat_cash, beat_hold, target); `beat_hold` is the default verdict (section 7.3). |
 | D19 | 2026-12-09 | The coins to trade come from a universe that is refreshed during the run. The default source is Binance 24h volume (no API key); CoinMarketCap, CoinGecko and a fixed list are options. `market.symbols` moves to `[universe] symbols` (section 4.1). |
+| D20 | 2026-12-09 | Universe details from M1b. Stablecoins and tokenized stocks are excluded using the tags on Binance's public asset list (an unofficial endpoint: used best effort, with a built-in stablecoin list as fallback). The volume filter always uses Binance volume. Coins the user names skip the filters, with a warning. The CoinGecko key is optional. `ExchangeRulesProvider` gained `quote_volumes_24h` and `asset_tags`. The `Clock` port now exists (`SystemClock`). Durations accept days (`7d`). |
 
 ## 15. Open questions
 
 1. Default starting amount (currently 1000 USD)?
 2. Daily AI budget (currently 5 USD)? Swing reviews about once an hour; scalp can use the budget in a few hours.
-3. Universe defaults: Binance volume ranking, top 10, at least 50 M USD of daily volume?
+3. Universe defaults: Binance volume ranking, top 10, at least 50 M USD of daily volume? (On 2026-12-09 only 8 coins passed at 50 M; about 20 M would give 10.)
 4. Are the risk defaults in section 7 and the style presets in section 7.1 acceptable?
 5. Kill switch: only stop buying, or also sell everything?
 6. When a time-limited run ends: keep open positions for the next run (current default), or sell everything so each run has a clean, final result?

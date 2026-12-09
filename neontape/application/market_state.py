@@ -22,6 +22,25 @@ class MarketState:
         self.disconnects = 0
         self.last_event_ms: dict[str, int] = {}
 
+    # --- which symbols are tracked -----------------------------------------
+    def track(self, symbols: Iterable[str]) -> None:
+        added = [s for s in symbols if s not in self._closed]
+        for s in added:
+            self._closed[s] = deque(maxlen=self._max_candles)
+        self.symbols = self.symbols + tuple(added)
+
+    def untrack(self, symbols: Iterable[str]) -> None:
+        gone = set(symbols)
+        self.symbols = tuple(s for s in self.symbols if s not in gone)
+        for s in gone:
+            for store in (self._closed, self._open, self._trades, self._quotes, self.last_event_ms):
+                store.pop(s, None)
+
+    def mark_restarting(self, detail: str) -> None:
+        """The feed is being restarted on purpose (not counted as a disconnect)."""
+        self.connected = False
+        self.status_detail = detail
+
     # --- writing ----------------------------------------------------------
     def apply(self, event: MarketEvent) -> None:
         match event:
