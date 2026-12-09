@@ -242,6 +242,10 @@ daily_loss_limit_pct     = "3"
 max_drawdown_pct         = "20"
 on_kill_switch           = "stop_buying"   # or "close_all"
 
+[run]
+duration = "until-stopped"       # or "15m", "30m", "1h", "6h", "8h", any Nm / Nh
+on_end   = "keep"                # "keep" positions for the next run, or "close_all"
+
 [ui]
 terminal = true
 web      = false
@@ -259,13 +263,33 @@ Tables: `plan` (snapshot of the configuration at start), `balances`, `orders`, `
 - `--ui none`: logs only.
 - Several UIs can run at the same time; all of them use the `TradingApp` port.
 
+### 12.1 Run duration (`--duration`)
+
+```
+python -m neontape run --plan plan.toml --duration 15m
+                                         --duration 30m | 1h | 6h | 8h
+                                         --duration until-stopped     # default
+```
+
+- Accepts `until-stopped` or any length written as a number plus `m` or `h` (for example `15m`, `1h`, `8h`, `90m`). The values above are the common ones.
+- The default comes from `[run] duration` in `plan.toml`; the flag overrides it.
+- **until-stopped** runs until you stop it with Ctrl+C, the `stop` command in the terminal UI, or the Stop button in the web UI.
+- The UIs show the time remaining.
+- **When the time is up, or you stop it**, the run ends cleanly:
+  1. No new AI reviews start; a review already running finishes, but its actions are not executed.
+  2. Open orders are cancelled.
+  3. Open positions are **kept** by default (`on_end = "keep"`), so the next run continues with them. With `on_end = "close_all"` they are sold at market, fees included.
+  4. A **session report** is printed and saved: results for this run (P&L after fees, AI cost, and the same comparison with baselines over the same period) plus the account's totals since it started.
+  5. The state is saved to SQLite, so the next run continues the same account.
+- The time limit uses the `Clock` port, so the same flag works in backtests, where `--duration 8h` means 8 hours of simulated time.
+
 ## 13. Milestones
 
 | # | Milestone | Done when | Status |
 |---|---|---|---|
 | M0 | Foundations | `pyproject.toml`, package layout, config loading, test setup, git | todo |
 | M1 | Market data | Live Binance trades, quotes and 1m candles in `MarketState`, `exchangeInfo` filters, mock feed | todo |
-| M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal | todo |
+| M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | todo |
 | M3 | Risk | All rules in section 7, stop-loss and take-profit, kill switch | todo |
 | M4 | AI decisions | Triggers, snapshot, Claude adapter, cost tracking, auto and manual approval | todo |
 | M5 | Reports and terminal UI | Metrics and baselines from section 8, terminal dashboard | todo |
@@ -289,6 +313,7 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D8 | 2026-12-09 | Money is `Decimal` everywhere in the core. |
 | D9 | 2026-12-09 | USD is modeled as USDT 1:1. |
 | D10 | 2026-12-09 | The default model is `claude-opus-5-5`; model and effort are configurable. |
+| D11 | 2026-12-09 | A run can be time-limited with `--duration` (15m, 30m, 1h, 6h, 8h, …) or run until stopped (default); every run ends with a clean shutdown and a session report (section 12.1). |
 
 ## 15. Open questions
 
@@ -299,3 +324,4 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 5. Is Binance.com reachable from where this runs (it blocks the US), or should it use `binance_us`?
 6. Kill switch: only stop buying, or also sell everything?
 7. Delete or keep the early draft in `neontape/` and the gRPC files (`server.py`, `client.py`, `market.proto`)?
+8. When a time-limited run ends: keep open positions for the next run (current default), or sell everything so each run has a clean, final result?

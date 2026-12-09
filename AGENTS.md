@@ -55,6 +55,7 @@ mypy neontape
 python -m neontape run --plan plan.toml                 # live Binance data, UI chosen in plan.toml
 python -m neontape run --plan plan.toml --mock          # fake prices, no internet
 python -m neontape run --plan plan.toml --ui web        # web dashboard on localhost:8080
+python -m neontape run --plan plan.toml --duration 1h   # 15m | 30m | 1h | 6h | 8h | until-stopped (default)
 ```
 
 ## Code style
