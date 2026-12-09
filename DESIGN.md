@@ -35,7 +35,7 @@ One user for now. The requirements will be refined step by step.
 - **Universe**: the list of coins the AI may trade in a run (section 4.1).
 - **Style**: how long positions are meant to be held: scalp, day, swing or position (section 7.1).
 - **Benchmark**: what the result is compared with to decide whether the run earned money (section 7.3).
-- **Equity**: cash + the value of all coins at the current **bid** price (what you would actually get if you sold).
+- **Equity**: cash + the value of all coins at the current **bid** price minus the selling fee (what you would actually get if you sold).
 
 ## 4. How it works
 
@@ -354,6 +354,7 @@ Tables: `plan` (snapshot of the configuration at start), `balances`, `orders`, `
 - `--ui terminal`: live dashboard (equity, positions, latest decisions, pending proposals) and commands such as approve, reject, mode, review, pause and report.
 - `--ui web`: the same as a web page at `localhost:8080`, with live updates through server-sent events.
 - `--ui none`: logs only.
+- Until the dashboard exists (M5), the terminal UI is a set of typed commands while the run goes on: `buy COIN USD [@ PRICE]`, `sell COIN all|N%|QTY [@ PRICE]`, `cancel ID|all`, `orders`, `portfolio`, `report`, `stop`, `help`.
 - Several UIs can run at the same time; all of them use the `TradingApp` port.
 
 ### 12.1 Run duration (`--duration`)
@@ -383,13 +384,22 @@ python -m neontape run --plan plan.toml --duration 15m
 | M0 | Foundations | `pyproject.toml`, package layout, plan loading and validation, `neontape run` command, git (tests deferred, D13) | done |
 | M1 | Market data | Live Binance trades, quotes and 1m candles in `MarketState`, `exchangeInfo` filters, mock feed, candle backfill after reconnects; `--duration` ends the run (the session report comes in M2) | done |
 | M1b | Universe, style and goal | `[universe]` with all four sources, `[strategy]` presets and overrides, `[goal]` in the plan; the run streams the universe's coins and refreshes it | done |
-| M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | todo |
+| M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | done |
 | M3 | Risk | All rules in section 7, including `min_hold`, `max_hold` and the three exit methods (7.2), stop-loss and take-profit, kill switch | todo |
 | M4 | AI decisions | Triggers, snapshot, Claude adapter, cost tracking, auto and manual approval | todo |
 | M5 | Reports and terminal UI | Metrics and baselines from section 8, the three benchmarks and the verdict (7.3), terminal dashboard | todo |
 | M6 | Web dashboard | Web UI with the same functions as the terminal | todo |
 | M7 | Backtesting | Download historical candles, replay feed, simulated clock | todo |
 | M8 | Council | Several AI decision makers whose votes are combined | todo |
+
+### 13.1 MVP
+
+**MVP = run it, and the AI trades your virtual USD on live prices, with fees and risk limits; at the end, a report says whether it made money.**
+
+Path: **M2 → M3 (core rules) → M4 (auto mode) → M5 (end-of-run report only)**. Left out of the MVP and added right after it:
+- manual approval of AI trades (needs a UI; the MVP runs in `auto` mode),
+- the `ai_decides` exit method (the MVP has `fixed` and `trailing`),
+- the live terminal dashboard (the status log is enough), the web UI, backtesting and the council.
 
 Backtesting note: with an LLM, every simulated review is a real, paid API call. The model may also remember what prices did in the past (look-ahead bias). Backtest the LLM only on data from after its training cutoff, and use `rule_based` for long backtests.
 
@@ -417,6 +427,8 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D18 | 2026-12-09 | Earnings means the result after trading fees and AI cost. There are three benchmarks (beat_cash, beat_hold, target); `beat_hold` is the default verdict (section 7.3). |
 | D19 | 2026-12-09 | The coins to trade come from a universe that is refreshed during the run. The default source is Binance 24h volume (no API key); CoinMarketCap, CoinGecko and a fixed list are options. `market.symbols` moves to `[universe] symbols` (section 4.1). |
 | D20 | 2026-12-09 | Universe details from M1b. Stablecoins and tokenized stocks are excluded using the tags on Binance's public asset list (an unofficial endpoint: used best effort, with a built-in stablecoin list as fallback). The volume filter always uses Binance volume. Coins the user names skip the filters, with a warning. The CoinGecko key is optional. `ExchangeRulesProvider` gained `quote_volumes_24h` and `asset_tags`. The `Clock` port now exists (`SystemClock`). Durations accept days (`7d`). |
+| D21 | 2026-12-09 | MVP defined (section 13.1). Defaults kept for M2: 1000 USD start, 50 M USD minimum daily volume, open positions kept at the end of a timed run. |
+| D22 | 2026-12-09 | M2 details. The account lives in one SQLite file (`--db`, default `data/account.db`); `starting_usd` only applies when it is created. A limit order that is already past the market fills at once at the market price, never worse than its limit, and is sized at that price. Positions whose remainder is below the exchange's step size are closed; the dust stays in the balance. Ports added: `Broker` (`submit`, `cancel`, `on_market_event`), `Repository`, and the inbound `TradingApp`. Session reports are stored as text with the session. |
 
 ## 15. Open questions
 

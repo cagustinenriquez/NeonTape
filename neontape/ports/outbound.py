@@ -4,7 +4,9 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal
 from typing import Protocol
 
+from neontape.domain.account import Account
 from neontape.domain.market import Candle, MarketEvent, SymbolRules
+from neontape.domain.trading import Fill, Order
 
 MarketEventSink = Callable[[MarketEvent], None]
 
@@ -49,3 +51,44 @@ class Clock(Protocol):
     def now_ms(self) -> int: ...
 
     async def sleep(self, seconds: float) -> None: ...
+
+
+class Broker(Protocol):
+    """Where orders go. The only adapter is the paper broker (DESIGN.md 6, D1)."""
+
+    async def submit(self, order: Order) -> list[Fill]:
+        """Accept an order. Returns any fills that happen immediately (market
+        orders, marketable limits); raises OrderRejected if it can't execute."""
+        ...
+
+    async def cancel(self, order_id: str) -> bool:
+        """Cancel an open order; False if it isn't open."""
+        ...
+
+    def on_market_event(self, event: MarketEvent) -> list[Fill]:
+        """Called for every market event; returns fills that happened since
+        (e.g. a resting limit order the market traded through)."""
+        ...
+
+
+class Repository(Protocol):
+    """Persistent storage for the account (DESIGN.md 11)."""
+
+    def load(self) -> tuple[Account, list[Order]] | None:
+        """The account and its open orders, or None if none exists yet."""
+        ...
+
+    def create(self, account: Account) -> None: ...
+
+    def next_order_id(self) -> str: ...
+
+    def record(self, account: Account, orders: Sequence[Order], fills: Sequence[tuple[Fill, Decimal]]) -> None:
+        """Save changed orders, new fills (with their realized P&L) and the
+        resulting balances and positions, in one transaction."""
+        ...
+
+    def save_equity(self, time_ms: int, equity: Decimal) -> None: ...
+
+    def start_session(self, time_ms: int, start_equity: Decimal, summary: str) -> int: ...
+
+    def end_session(self, session_id: int, time_ms: int, end_equity: Decimal, report: str) -> None: ...

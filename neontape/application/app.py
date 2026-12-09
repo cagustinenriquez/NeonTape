@@ -1,0 +1,121 @@
+"""Paper-trading session: the TradingApp port implementation (DESIGN.md 9.2, 12.1).
+
+Owns the session lifecycle: start (record the starting equity and prices for
+the baselines), watch (equity snapshots, the `target` goal), stop and finish
+(cancel open orders, optionally sell everything, build and save the report).
+"""
+import asyncio
+import logging
+from decimal import Decimal
+
+from neontape.application.report import SessionTracker, format_report
+from neontape.application.trading import TradingService
+from neontape.domain.plan import Benchmark, OnEnd, Plan
+from neontape.domain.report import PositionLine, SessionReport
+from neontape.domain.trading import Order, Origin
+from neontape.ports.outbound import Clock, Repository
+
+log = logging.getLogger(__name__)
+
+EQUITY_SNAPSHOT_SECONDS = 60
+WATCH_SECONDS = 5
+
+
+class PaperTradingApp:
+    def __init__(self, plan: Plan, trading: TradingService, repo: Repository, clock: Clock):
+        self._plan = plan
+        self._trading = trading
+        self._repo = repo
+        self._clock = clock
+        self._tracker = SessionTracker(plan.goal, trading.fees)
+        self._session_id = 0
+        self.stopped = asyncio.Event()
+        self.stop_reason = ""
+
+    @property
+    def quote_asset(self) -> str:
+        return self._trading.account.quote_asset
+
+    # --- session lifecycle -----------------------------------------------
+    def start(self, universe: tuple[str, ...], summary: str) -> None:
+        asks = {}
+        for s in universe:
+            q = self._trading.quote(s)
+            if q is not None:
+                asks[s] = q.ask
+        now, equity = self._clock.now_ms(), self._trading.equity()
+        self._tracker.start(now, equity, asks)
+        self._session_id = self._repo.start_session(now, equity, summary)
+        self._repo.save_equity(now, equity)
+        log.info("session %d started: equity %.2f %s", self._session_id, equity, self.quote_asset)
+
+    async def watch(self) -> None:
+        last_snapshot = 0
+        goal = self._plan.goal
+        while not self.stopped.is_set():
+            await self._clock.sleep(WATCH_SECONDS)
+            now, equity = self._clock.now_ms(), self._trading.equity()
+            if now - last_snapshot >= EQUITY_SNAPSHOT_SECONDS * 1000:
+                self._repo.save_equity(now, equity)
+                last_snapshot = now
+            if goal.benchmark == Benchmark.TARGET and goal.target_pct is not None:
+                pct = self._tracker.result_pct(equity)
+                if pct >= goal.target_pct:
+                    log.info("target +%s %% reached (%+.2f %%): selling everything", goal.target_pct, pct)
+                    await self._trading.close_all("target reached")
+                    self.stop(f"target +{goal.target_pct} % reached")
+
+    def stop(self, reason: str) -> None:
+        if not self.stopped.is_set():
+            self.stop_reason = reason
+            self.stopped.set()
+
+    async def finish(self) -> SessionReport:
+        cancelled = await self._trading.cancel_all()
+        if cancelled:
+            log.info("cancelled %d open order(s)", cancelled)
+        if self._plan.run.on_end == OnEnd.CLOSE_ALL and self._trading.account.positions:
+            await self._trading.close_all("end of run (on_end = close_all)")
+        report = self.report()
+        self._repo.save_equity(report.ended_ms, report.end_equity)
+        self._repo.end_session(self._session_id, report.ended_ms, report.end_equity, format_report(report))
+        return report
+
+    # --- TradingApp port ---------------------------------------------------
+    async def buy(self, symbol: str, quote_amount: Decimal, limit_price: Decimal | None = None) -> Order:
+        return await self._trading.buy(symbol, quote_amount=quote_amount, limit_price=limit_price,
+                                       origin=Origin.MANUAL, reason="typed by the user")
+
+    async def sell(self, symbol: str, *, quantity: Decimal | None = None, fraction: Decimal | None = None,
+                   limit_price: Decimal | None = None) -> Order:
+        return await self._trading.sell(symbol, quantity=quantity, fraction=fraction, limit_price=limit_price,
+                                        origin=Origin.MANUAL, reason="typed by the user")
+
+    async def cancel(self, order_id: str) -> Order:
+        return await self._trading.cancel(order_id)
+
+    async def cancel_all(self) -> int:
+        return await self._trading.cancel_all()
+
+    def open_orders(self) -> list[Order]:
+        return self._trading.open_orders()
+
+    def portfolio(self) -> tuple[Decimal, Decimal, list[PositionLine]]:
+        acct, fees = self._trading.account, self._trading.fees
+        lines = []
+        for s, p in sorted(acct.positions.items()):
+            price = self._trading.price(s)
+            value = fees.liquidation_value(p.quantity, price) if price is not None else Decimal(0)
+            lines.append(PositionLine(s, p.quantity, p.avg_entry, price, value, value - p.cost))
+        return acct.balance(acct.quote_asset), self._trading.equity(), lines
+
+    def report(self) -> SessionReport:
+        _, equity, positions = self.portfolio()
+        st, t = self._trading.stats, self._tracker
+        return SessionReport(
+            started_ms=t.started_ms, ended_ms=self._clock.now_ms(), start_equity=t.start_equity,
+            end_equity=equity, fees_paid=st.fees_paid, ai_cost=Decimal(0), fills=st.fills,
+            realized_pnl=st.realized_pnl, positions=positions, baselines=t.baselines(self._trading.bids()),
+            benchmark=self._plan.goal.benchmark, target_pct=self._plan.goal.target_pct,
+            account_start=self._trading.account.starting_usd, quote_asset=self.quote_asset,
+            stop_reason=self.stop_reason or "still running")

@@ -8,7 +8,7 @@ change while running (when the universe is refreshed).
 """
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from neontape.application.market_state import MarketState
 from neontape.domain.market import FeedStatus, MarketError, MarketEvent, SymbolRules
@@ -28,6 +28,7 @@ class MarketDataService:
         self._changed = asyncio.Event()
         self._backfills: set[asyncio.Task[None]] = set()
         self.symbol_rules: dict[str, SymbolRules] = {}
+        self.listeners: list[Callable[[MarketEvent], None]] = []   # e.g. the broker's fill check
 
     async def set_symbols(self, symbols: Iterable[str], rules: dict[str, SymbolRules]) -> None:
         wanted = list(dict.fromkeys(symbols))
@@ -70,6 +71,8 @@ class MarketDataService:
     def _on_event(self, event: MarketEvent) -> None:
         was_connected = self._state.connected
         self._state.apply(event)
+        for listener in self.listeners:
+            listener(event)
         if isinstance(event, FeedStatus) and event.connected:
             if self._ever_connected and not was_connected:
                 task = asyncio.get_running_loop().create_task(self._backfill(event.time_ms))
