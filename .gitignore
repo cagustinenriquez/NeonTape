@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+
+# Secrets and local config
+.env
+.env.*
+plan.toml
+
+# Runtime data
+*.db
+*.sqlite
+*.sqlite3
+data/
+logs/
+
+# Generated gRPC stubs
+*_pb2.py
+*_pb2_grpc.py
+*_pb2.pyi
