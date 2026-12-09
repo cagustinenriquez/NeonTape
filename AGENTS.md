@@ -10,9 +10,10 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 
 ## Current state
 
-- M0 (foundations), M1 (market data) and M1b (coin universe, trading style, goal) are done. `neontape run` checks the plan, picks the coins to trade (DESIGN.md 4.1), streams their live prices (or mock prices with `--mock`) into `MarketState`, refreshes the coin list, and logs a status block every 30 seconds. Nothing trades yet.
+- M0, M1, M1b and M2 are done. `neontape run` checks the plan, picks the coins (DESIGN.md 4.1), streams live prices (or mock prices with `--mock`), opens the paper account (`--db`, default `data/account.db`), accepts typed buy and sell commands, and ends with a session report. The AI arrives in M4; the MVP path is in DESIGN.md 13.1.
 - Market data code: `domain/market.py` (types), `ports/outbound.py` (`MarketDataFeed`, `ExchangeRulesProvider`, `CoinListProvider`, `Clock`), `application/market_state.py` and `market_data.py`, `adapters/market/binance.py`, `coin_lists.py` and `mock.py`.
 - Universe, style and goal: `domain/universe.py` (filters), `domain/strategy.py` (style presets), `domain/plan.py`, `application/universe.py`, `config.py`.
+- Paper trading: `domain/trading.py` (orders, fills, fees, filters), `domain/account.py`, `domain/report.py`, `application/trading.py`, `application/app.py` (session, `TradingApp` port), `application/report.py`, `adapters/broker/paper.py`, `adapters/storage/sqlite.py`, `adapters/ui/terminal.py`.
 - Milestone status: DESIGN.md, section 13.
 - There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 
@@ -55,6 +56,7 @@ mypy neontape                      # strict; must pass
 neontape run                                            # same as python -m neontape run --plan plan.toml
 python -m neontape run --plan plan.toml                 # live Binance data, UI chosen in plan.toml
 python -m neontape run --plan plan.toml --mock          # fake prices, no internet
+python -m neontape run --plan plan.toml --db data/test.db   # a separate paper account
 python -m neontape run --plan plan.toml --ui web        # web dashboard on localhost:8080
 python -m neontape run --plan plan.toml --duration 1h   # 15m | 30m | 1h | 6h | 8h | until-stopped (default)
 ```

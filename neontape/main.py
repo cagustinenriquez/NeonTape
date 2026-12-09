@@ -2,33 +2,43 @@
 
   neontape run --plan plan.toml [--duration 1h] [--ui terminal,web|none] [--mock]
 
-This is the only module that chooses adapters. Wired so far: market data and
-the coin universe (M1, M1b). Next: broker and storage (M2), AI (M4), UIs (M5/M6).
+This is the only module that chooses adapters. Wired so far: market data,
+the coin universe, the paper account and broker, SQLite storage and terminal
+commands (M1-M2). Next: risk (M3), AI (M4), report and UIs (M5/M6).
 """
 import argparse
 import asyncio
 import dataclasses
 import logging
 import os
+import signal
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from neontape.application.app import PaperTradingApp
 from neontape.application.market_data import MarketDataService
 from neontape.application.market_state import MarketState
+from neontape.application.report import format_report
+from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
     AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
 )
-from neontape.domain.market import MarketError, SymbolRules
+from neontape.domain.account import Account
+from neontape.domain.market import MarketError
 from neontape.domain.plan import UniverseSource
+from neontape.domain.trading import FeeModel
 from neontape.domain.universe import Universe
-from neontape.ports.outbound import CoinListProvider
+from neontape.domain.trading import Order
+from neontape.ports.outbound import CoinListProvider, Repository
 
 log = logging.getLogger("neontape")
-STATUS_EVERY_SECONDS = 30
+STATUS_EVERY_SECONDS = 60
+QUOTE_WAIT_SECONDS = 20
+DEFAULT_DB = Path("data/account.db")
 API_KEY_ENV = {UniverseSource.COINMARKETCAP: "CMC_API_KEY", UniverseSource.COINGECKO: "COINGECKO_API_KEY"}
 
 
@@ -60,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--ui", type=_ui_arg, default=None, metavar="UI",
                      help="terminal, web, terminal,web or none (overrides [ui])")
     run.add_argument("--mock", action="store_true", help="use fake prices instead of Binance (no internet needed)")
+    run.add_argument("--db", type=Path, default=DEFAULT_DB,
+                     help=f"account database (default: {DEFAULT_DB}); delete it or use another path to start over")
     return p
 
 
@@ -113,18 +125,21 @@ def _fmt(value: Decimal, step: Decimal) -> str:
     return f"{value.quantize(step.normalize()):,f}" if step > 0 else f"{value:,f}"
 
 
-async def _report_status(state: MarketState, market: MarketDataService) -> None:
-    """Temporary status output until the terminal UI exists (M5)."""
+async def _report_status(state: MarketState, market: MarketDataService, app: PaperTradingApp) -> None:
+    """Temporary status output until the terminal dashboard exists (M5)."""
     while True:
         await asyncio.sleep(STATUS_EVERY_SECONDS)
         feed = "connected" if state.connected else f"DISCONNECTED: {state.status_detail}"
-        log.info("feed %s, %d coins", feed, len(state.symbols))
+        cash, equity, positions = app.portfolio()
+        result = app.report()
+        log.info("equity %.2f %s (%+.2f %% this session), cash %.2f, %d position(s) | feed %s, %d coins",
+                 equity, app.quote_asset, result.result_pct, cash, len(positions), feed, len(state.symbols))
         for s in state.symbols:
             q, t, rules = state.quote(s), state.last_trade(s), market.symbol_rules.get(s)
             tick = rules.tick_size if rules else Decimal(0)
             price = _fmt(t.price, tick) if t else "-"
             book = f"bid {_fmt(q.bid, tick)} ask {_fmt(q.ask, tick)} ({q.spread_bps:.3f} bps)" if q else "no quote"
-            log.info("  %-12s %16s  %s  %d candles", s, price, book, len(state.candles(s)))
+            log.info("  %-12s %16s  %s", s, price, book)
 
 
 def _log_universe(u: Universe) -> None:
@@ -136,14 +151,52 @@ def _log_universe(u: Universe) -> None:
                  r.min_notional.normalize(), r.quote_asset)
 
 
-async def run_market(cfg: AppConfig, *, mock: bool) -> None:
+class SetupError(Exception):
+    pass
+
+
+def _open_account(repo: Repository, cfg: AppConfig, now_ms: int) -> tuple[Account, list[Order]]:
+    plan = cfg.plan
+    loaded = repo.load()
+    if loaded is None:
+        q = plan.account.quote_asset
+        account = Account(q, plan.account.starting_usd, now_ms, balances={q: plan.account.starting_usd})
+        repo.create(account)
+        log.info("new paper account with %s %s", plan.account.starting_usd, q)
+        return account, []
+    account, orders = loaded
+    if account.quote_asset != plan.account.quote_asset:
+        raise SetupError(f"this account is in {account.quote_asset} but the plan says {plan.account.quote_asset}; "
+                         "use another --db for a new account")
+    if account.starting_usd != plan.account.starting_usd:
+        log.info("continuing the existing account (started with %s %s); account.starting_usd = %s only applies "
+                 "to a new account", account.starting_usd, account.quote_asset, plan.account.starting_usd)
+    return account, orders
+
+
+async def _wait_for_quotes(state: MarketState, symbols: tuple[str, ...], timeout: float) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline and any(state.quote(s) is None for s in symbols):
+        await asyncio.sleep(0.2)
+    missing = [s for s in symbols if state.quote(s) is None]
+    if missing:
+        log.warning("no prices yet for %s; their hold baseline is skipped", ", ".join(missing))
+
+
+async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> None:
+    from neontape.adapters.broker.paper import PaperBroker
     from neontape.adapters.clock.system import SystemClock
     from neontape.adapters.market.binance import BinanceMarket, BinanceVolumeCoinList
     from neontape.adapters.market.coin_lists import CoinGeckoCoinList, CoinMarketCapCoinList
     from neontape.adapters.market.mock import MockMarket
+    from neontape.adapters.storage.sqlite import SqliteRepository
+    from neontape.adapters.ui.terminal import TerminalCommands
 
     plan = cfg.plan
     quote, source = plan.account.quote_asset, plan.universe.source
+    clock = SystemClock()
+    repo = SqliteRepository(db)
     market: BinanceMarket | MockMarket = MockMarket(quote) if mock else BinanceMarket(plan.market.endpoint)
 
     coin_list: CoinListProvider | None = None
@@ -163,34 +216,74 @@ async def run_market(cfg: AppConfig, *, mock: bool) -> None:
         else:
             coin_list = CoinMarketCapCoinList(key)
 
-    clock = SystemClock()
-    universe_service = UniverseService(plan.universe, quote, coin_list, market.rules)
-    state = MarketState([])
-    service = MarketDataService(market.feed, state)
+    loop = asyncio.get_running_loop()
+    terminal: TerminalCommands | None = None
     tasks: list[asyncio.Task[None]] = []
     try:
+        account, open_orders = _open_account(repo, cfg, clock.now_ms())
+        universe_service = UniverseService(plan.universe, quote, coin_list, market.rules)
+        state = MarketState([])
+        service = MarketDataService(market.feed, state)
         universe = await universe_service.build()
         _log_universe(universe)
-        await service.set_symbols(universe.symbols, universe.rules)
+        held = set(account.positions) | {o.symbol for o in open_orders}
+        extra = tuple(sorted(held - set(universe.symbols)))     # coins held from earlier runs
+        extra_rules = await market.rules.rules(extra) if extra else {}
+        await service.set_symbols(universe.symbols + extra, universe.rules | extra_rules)
+
+        fees = FeeModel(plan.fees.rate, plan.fees.slippage_bps)
+        broker = PaperBroker(fees, state.quote, lambda s: service.symbol_rules.get(s), clock)
+        broker.restore(open_orders)
+        trading = TradingService(account, open_orders, broker, repo, state, lambda s: service.symbol_rules.get(s),
+                                 fees, clock)
+        service.listeners.append(trading.on_market_event)
+        app = PaperTradingApp(plan, trading, repo, clock)
+
         feed = asyncio.create_task(service.run(), name="market-feed")
-        tasks = [
-            feed,
-            asyncio.create_task(_report_status(state, service), name="status"),
+        tasks.append(feed)
+        await _wait_for_quotes(state, universe.symbols + extra, QUOTE_WAIT_SECONDS)
+        app.start(universe.symbols, summary)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, app.stop, "stopped by user (Ctrl+C)")
+        if cfg.ui.terminal:
+            terminal = TerminalCommands(app)
+            terminal.attach(loop)
+        tasks += [
+            asyncio.create_task(_report_status(state, service, app), name="status"),
             asyncio.create_task(keep_universe_fresh(universe_service, service, clock,
                                                     plan.universe.refresh.total_seconds(),
-                                                    held=lambda: set()),   # no positions until M2
-                                name="universe-refresh"),
+                                                    held=trading.held_symbols), name="universe-refresh"),
+            asyncio.create_task(app.watch(), name="watch"),
         ]
         duration = plan.run.duration
-        done, _ = await asyncio.wait({feed}, timeout=duration.total_seconds() if duration else None)
+        stopped = asyncio.create_task(app.stopped.wait())
+        done, _ = await asyncio.wait({feed, stopped}, timeout=duration.total_seconds() if duration else None,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        stopped.cancel()
         if feed in done:
-            feed.result()
-        log.info("run duration %s reached; stopping", format_duration(duration))
+            try:
+                feed.result()
+            except Exception as e:
+                log.error("market feed failed: %s", e)
+            app.stop("the market feed stopped")
+        elif not app.stopped.is_set():
+            app.stop(f"run duration {format_duration(duration)} reached")
+        log.info("ending the run: %s", app.stop_reason)
+        if terminal is not None:
+            terminal.detach()
+            terminal = None
+        report = await app.finish()
+        print("\n" + format_report(report), flush=True)
     finally:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
+        if terminal is not None:
+            terminal.detach()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await market.aclose()
+        repo.close()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -211,15 +304,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\nWarning: a {format_duration(duration)} run is short for the {style.style.value} style, "
               f"which needs at least {format_span(style.min_run)}. Open positions carry over to the next run.",
               flush=True)
-    print("\nStreaming market data only: trading arrives in M2-M4, the terminal UI in M5. Ctrl+C to stop.\n", flush=True)
+    print(f"\nPaper trading with manual commands; the AI arrives in M4. Account: {args.db}. Ctrl+C to stop.\n",
+          flush=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # one line per HTTP request is noise
     try:
-        asyncio.run(run_market(cfg, mock=args.mock))
+        asyncio.run(run_session(cfg, mock=args.mock, db=args.db, summary=describe(cfg, mock=args.mock)))
     except KeyboardInterrupt:
         log.info("stopped by user")
     except MarketError as e:
         log.error("market data unavailable: %s", e)
+        return 2
+    except SetupError as e:
+        log.error("%s", e)
         return 2
     return 0
 
