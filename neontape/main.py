@@ -2,17 +2,26 @@
 
   neontape run --plan plan.toml [--duration 1h] [--ui terminal,web|none] [--mock]
 
-M0: loads and validates the plan, prints a summary and exits. Later milestones
-wire the adapters here (market data M1, broker and storage M2, AI M4, UIs M5/M6).
+This is the only module that chooses adapters. Wired so far: market data (M1).
+Next: broker and storage (M2), AI (M4), UIs (M5/M6).
 """
 import argparse
+import asyncio
 import dataclasses
+import logging
 import sys
 from collections.abc import Sequence
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
+from neontape.application.market_data import MarketDataService
+from neontape.application.market_state import MarketState
 from neontape.config import AppConfig, PlanError, format_duration, load_config, parse_duration, parse_ui
+from neontape.domain.market import MarketError, SymbolRules
+
+log = logging.getLogger("neontape")
+STATUS_EVERY_SECONDS = 10
 
 
 def _duration_arg(text: str) -> timedelta | None:
@@ -78,6 +87,56 @@ def describe(cfg: AppConfig, *, mock: bool) -> str:
     return "\n".join(lines)
 
 
+def _fmt(value: Decimal, step: Decimal) -> str:
+    """Show a price with the exchange's precision (tick size)."""
+    return f"{value.quantize(step.normalize()):,f}" if step > 0 else f"{value:,f}"
+
+
+async def _report_status(state: MarketState, rules: dict[str, SymbolRules]) -> None:
+    """Temporary status line until the terminal UI exists (M5)."""
+    while True:
+        await asyncio.sleep(STATUS_EVERY_SECONDS)
+        parts = []
+        for s in state.symbols:
+            q, t, tick = state.quote(s), state.last_trade(s), rules[s].tick_size
+            price = _fmt(t.price, tick) if t else "-"
+            book = f"bid {_fmt(q.bid, tick)} ask {_fmt(q.ask, tick)} ({q.spread_bps:.3f} bps)" if q else "no quote"
+            parts.append(f"{s} {price} {book} | {len(state.candles(s))} candles")
+        feed = "connected" if state.connected else f"DISCONNECTED: {state.status_detail}"
+        log.info("%s || feed %s", "  ||  ".join(parts), feed)
+
+
+async def run_market(cfg: AppConfig, *, mock: bool) -> None:
+    from neontape.adapters.market.binance import BinanceMarket
+    from neontape.adapters.market.mock import MockMarket
+
+    plan = cfg.plan
+    market: BinanceMarket | MockMarket = (
+        MockMarket(plan.account.quote_asset) if mock else BinanceMarket(plan.market.endpoint))
+    state = MarketState(plan.market.symbols)
+    service = MarketDataService(market.feed, market.rules, state)
+    tasks: list[asyncio.Task[None]] = []
+    try:
+        rules = await service.prepare()
+        for s, r in rules.items():
+            log.info("%s: tick %s, step %s, min order %s %s; %d candles of history",
+                     s, r.tick_size.normalize(), r.step_size.normalize(), r.min_notional.normalize(),
+                     r.quote_asset, len(state.candles(s)))
+        feed = asyncio.create_task(service.run(), name="market-feed")
+        tasks = [feed, asyncio.create_task(_report_status(state, rules), name="status")]
+        duration = plan.run.duration
+        done, _ = await asyncio.wait({feed}, timeout=duration.total_seconds() if duration else None)
+        if feed in done:
+            feed.result()
+            raise MarketError("the market feed stopped unexpectedly")
+        log.info("run duration %s reached; stopping", format_duration(duration))
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await market.aclose()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
@@ -90,8 +149,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 2
     cfg = apply_overrides(cfg, args)
-    print(describe(cfg, mock=args.mock))
-    print("\nPlan is valid. Trading is not implemented yet (milestones M1-M4), so nothing else happens.")
+    print(describe(cfg, mock=args.mock), flush=True)
+    print("\nStreaming market data only: trading arrives in M2-M4, the terminal UI in M5. Ctrl+C to stop.\n", flush=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("httpx").setLevel(logging.WARNING)   # one line per HTTP request is noise
+    try:
+        asyncio.run(run_market(cfg, mock=args.mock))
+    except KeyboardInterrupt:
+        log.info("stopped by user")
+    except MarketError as e:
+        log.error("market data unavailable: %s", e)
+        return 2
     return 0
 
 
