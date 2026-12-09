@@ -32,6 +32,9 @@ One user for now. The requirements will be refined step by step.
 - **Trigger**: an event that wakes the AI for a review (section 5.1).
 - **Round-trip cost**: the cost of buying and later selling: 2 × fee + spread + slippage, as a percentage.
 - **Baseline**: a do-nothing strategy used for comparison: hold cash, or buy and hold.
+- **Universe**: the list of coins the AI may trade in a run (section 4.1).
+- **Style**: how long positions are meant to be held: scalp, day, swing or position (section 7.1).
+- **Benchmark**: what the result is compared with to decide whether the run earned money (section 7.3).
 - **Equity**: cash + the value of all coins at the current **bid** price (what you would actually get if you sold).
 
 ## 4. How it works
@@ -60,6 +63,27 @@ Two loops run at the same time:
 1. **Fast loop (code, on every price update):** update market state, fill limit orders, enforce stop-loss and take-profit levels, check the kill switch, mark equity. No AI is involved, so it is instant and costs nothing.
 2. **Slow loop (AI, on triggers):** build a snapshot, ask the AI for a decision, risk-check it, approve it (automatically or by the user), and send it to the paper broker.
 
+### 4.1 Which coins: the universe
+
+At the start of each run, and then every `refresh` interval, NeonTape builds the list of coins the AI may trade:
+
+1. **Get candidates** from the chosen `source`:
+
+   | Source | Ranks by | Needs a key | Notes |
+   |---|---|---|---|
+   | **binance_volume** (default) | 24h trading volume on Binance (`/api/v3/ticker/24hr`) | no | Every coin is guaranteed to be tradable on Binance and liquid, so simulated fills are realistic. |
+   | **coinmarketcap** | market capitalization | yes: free key in the env var `CMC_API_KEY` | Favours large, established coins. |
+   | **coingecko** | market capitalization | yes: free demo key in the env var `COINGECKO_API_KEY` | An alternative to CoinMarketCap. |
+   | **fixed** | your own list (`symbols`) | no | No automatic selection. |
+
+2. **Keep only coins that can be traded:** coins with a `<COIN>USDT` pair in `TRADING` status on Binance. Coins from CoinMarketCap or CoinGecko that Binance doesn't list are skipped.
+3. **Filter out unsuitable coins:** stablecoins (USDC, FDUSD, TUSD, DAI, …), leveraged tokens (…UP, …DOWN), coins below `min_volume_usd` of daily volume, and anything in `exclude`.
+4. **Add everything in `include`**, even if it isn't in the top list. Then **keep the top `top_n`**.
+
+When the universe changes during a run, coins you still hold stay tracked until they are sold; the AI only stops buying them. API keys always come from environment variables, never from `plan.toml` (AGENTS.md, rule 8).
+
+**Cost note:** every coin in the universe is included in each AI snapshot, so a larger universe makes every review more expensive. The default is `top_n = 10`.
+
 ## 5. The decision cycle
 
 ### 5.1 When the AI is asked (triggers)
@@ -67,10 +91,11 @@ The AI should trade "whenever it finds a trade that will earn money". Calling an
 
 | Trigger | Default |
 |---|---|
-| A candle closes on the review timeframe | every 15m candle |
-| The price moved sharply since the last review | ≥ 1.0 % |
+| A candle closes on the review timeframe | set by the style (section 7.1), e.g. every 1h candle for swing |
+| The price moved sharply since the last review | set by the style, e.g. ≥ 3 % for swing |
 | A position was closed by its stop-loss or take-profit | always |
-| Heartbeat: nothing happened for a while | 60 min |
+| A position reached its `max_hold` time (section 7.2) | always |
+| Heartbeat: nothing happened for a while | set by the style, e.g. 4 h for swing |
 | The user asks for a review now (UI) | — |
 
 Limits: at least `min_seconds_between_reviews` between two reviews, and a **daily AI budget in USD**. When the budget is used up, the AI is not called again that day. The fast loop keeps protecting open positions.
@@ -137,6 +162,53 @@ If the AI response is invalid, refused (`stop_reason == "refusal"`), times out o
 | Daily loss limit: stop buying for the rest of the day | −3 % of the day's starting equity |
 | **Kill switch**: maximum drawdown from peak equity | −20 %: stop buying (or close all positions, if configured); the user must resume manually |
 
+Where a style (section 7.1) sets a different value, for example a wider stop-loss for `position`, the style's value is used unless `[risk]` sets it explicitly.
+
+### 7.1 Trading style: how long to hold
+
+One setting, `[strategy] style`, fills in everything related to time. Any single value can still be overridden in `plan.toml`. Priority: **your explicit setting > the style's preset > the global default.**
+
+| | **scalp** | **day** | **swing** (default) | **position** |
+|---|---|---|---|---|
+| Typical hold | minutes to 1 h | 1–24 h | 1–14 days | weeks to months |
+| Review candle (`candle_close`) | 1m | 15m | 1h | 1d |
+| Price-move trigger | 0.3 % | 1 % | 3 % | 7 % |
+| Heartbeat | 15 min | 1 h | 4 h | 24 h |
+| Take-profit guidance (for the AI) | +0.5–1 % | +1.5–3 % | +5–10 % | +20 % or more |
+| Maximum stop-loss | 0.5 % | 1.5 % | 5 % | 12 % |
+| `min_hold` | 0 | 30 min | 4 h | 3 days |
+| `max_hold` | 1 h | 24 h | 14 days | 90 days |
+| Exit method | fixed | fixed | trailing | ai_decides |
+| Maximum new orders per hour | 12 | 6 | 2 | 1 |
+| Fits a run of at least | 15m | 1h | 1 day | 1 week |
+
+- **scalp** is included for experiments. Each round trip costs about 0.2 % in fees plus the spread, so the profit hurdle (section 5.4) blocks most scalp trades, and reviewing every minute uses the AI budget fastest.
+- If `--duration` is shorter than the style's minimum run length, NeonTape **warns** but still runs. Open positions carry over to the next run (`on_end = "keep"`).
+- The style and its guidance are part of every AI snapshot, so the AI knows the intended holding period.
+
+### 7.2 Holding rules (enforced in code)
+
+- **`min_hold`**: selling a position before it is this old is rejected by the risk check. A stop-loss and the kill switch still apply at any time. This prevents paying fees repeatedly by buying and selling the same coin.
+- **`max_hold`**: when a position reaches this age, it triggers a review. The AI must either sell it or give a reason to keep it, and that reason is logged. Each keep extends the position by half of `max_hold`. If the AI can't be asked (budget used up, errors), the position is sold.
+- **Exit method (`exit`)**:
+  - **fixed**: sell at the take-profit or stop-loss price set at entry.
+  - **trailing**: the stop-loss follows the price upward at the same distance it had at entry, and never moves down. A take-profit, if set, still applies.
+  - **ai_decides**: there is no take-profit order; the AI decides when to sell at each review. The stop-loss is still enforced in code.
+
+### 7.3 Goal: what "earning money" means
+
+**The result of a run** is the change in equity after trading fees **and** AI cost. Coins still held count at the price they could be sold for (the bid, minus the fee for selling).
+
+`[goal] benchmark` decides when the report calls the run a **win**. The benchmark is also given to the AI as its objective:
+
+| Benchmark | A win when… |
+|---|---|
+| **beat_cash** | the result is above 0 %: you ended with more USD than you started with. |
+| **beat_hold** (default) | the result is better than buying the same coins at the start (equal weights, entry fee included) and holding them. This is the real test of whether the AI adds value. |
+| **target** | the result reaches `target_pct` (e.g. +5 %). When it does, NeonTape sells everything and ends the run, locking in the result. The kill switch is the limit on the downside. |
+
+Every report shows all three comparisons. The benchmark only decides which one counts as the verdict.
+
 ## 8. Accounting and reports
 
 - Equity over time, realized and unrealized P&L, **trading fees paid**, and **AI cost** (tokens × price, tracked per call).
@@ -159,6 +231,7 @@ If the AI response is invalid, refused (`stop_reason == "refusal"`), times out o
 | `TradingApp` | inbound | What UIs and tests call: status, portfolio, report, proposals, approve or reject, set mode, review now, pause or resume |
 | `MarketDataFeed` | outbound | Live trades, quotes and candles; historical candles for warm-up |
 | `ExchangeRulesProvider` | outbound | Tick size, step size, minimum notional per symbol |
+| `CoinListProvider` | outbound | Ranked candidate coins for the universe (section 4.1) |
 | `Broker` | outbound | Place and cancel orders → fills |
 | `DecisionMaker` | outbound | `decide(snapshot) -> Decision` (+ usage and cost) |
 | `Repository` | outbound | Save and load account, orders, fills, decisions, equity snapshots |
@@ -169,6 +242,7 @@ If the AI response is invalid, refused (`stop_reason == "refusal"`), times out o
 |---|---|
 | `MarketDataFeed` | `binance_ws` (streams `@trade`, `@bookTicker`, `@kline_1m`), `binance_rest` (history), `mock`, `replay` *(M7)* |
 | `ExchangeRulesProvider` | `binance_rest` (`exchangeInfo`), `static` (tests) |
+| `CoinListProvider` | `binance_volume` (24h ticker), `coinmarketcap`, `coingecko`, `fixed` |
 | `Broker` | `paper` (section 6). *A real broker is out of scope.* |
 | `DecisionMaker` | `claude` (Anthropic SDK, structured output), `rule_based` (simple strategy for testing the pipeline), `scripted` (tests), `council` *(M8)* |
 | `Repository` | `sqlite`, `memory` |
@@ -207,8 +281,27 @@ starting_usd = "1000"            # money values are strings → Decimal
 quote_asset  = "USDT"            # USD is modeled as USDT 1:1
 
 [market]
-symbols  = ["BTCUSDT", "ETHUSDT"]
 endpoint = "binance"             # "binance_us" if Binance.com is blocked where you are
+
+[universe]                       # which coins the AI may trade (section 4.1)
+source         = "binance_volume"  # binance_volume | coinmarketcap | coingecko | fixed
+top_n          = 10
+min_volume_usd = "50000000"      # minimum 24h trading volume
+include        = []              # always trade these, e.g. ["SOLUSDT"]
+exclude        = []              # never trade these
+refresh        = "24h"
+# symbols      = ["BTCUSDT", "ETHUSDT"]   # only for source = "fixed"
+
+[strategy]                       # section 7.1
+style = "swing"                  # scalp | day | swing | position
+# Optional overrides; anything left out comes from the style:
+# min_hold = "4h"
+# max_hold = "14d"
+# exit     = "trailing"          # fixed | trailing | ai_decides
+
+[goal]                           # section 7.3
+benchmark = "beat_hold"          # beat_cash | beat_hold | target
+# target_pct = "5"               # only for benchmark = "target"
 
 [fees]
 rate         = "0.001"           # 0.1 % per side
@@ -221,10 +314,10 @@ effort   = "medium"
 max_cost_per_day_usd        = "5"
 min_seconds_between_reviews = 120
 
-[triggers]
-candle_close      = "15m"
-price_move_pct    = "1.0"
-heartbeat_minutes = 60
+[triggers]                       # defaults come from the style; set a value here to override it
+# candle_close      = "1h"
+# price_move_pct    = "3"
+# heartbeat_minutes = 240
 
 [approval]
 mode                 = "auto"    # "auto" | "manual"; can be switched while running
@@ -289,10 +382,11 @@ python -m neontape run --plan plan.toml --duration 15m
 |---|---|---|---|
 | M0 | Foundations | `pyproject.toml`, package layout, plan loading and validation, `neontape run` command, git (tests deferred, D13) | done |
 | M1 | Market data | Live Binance trades, quotes and 1m candles in `MarketState`, `exchangeInfo` filters, mock feed, candle backfill after reconnects; `--duration` ends the run (the session report comes in M2) | done |
+| M1b | Universe, style and goal | `[universe]` with all four sources, `[strategy]` presets and overrides, `[goal]` in the plan; the run streams the universe's coins and refreshes it | todo |
 | M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | todo |
-| M3 | Risk | All rules in section 7, stop-loss and take-profit, kill switch | todo |
+| M3 | Risk | All rules in section 7, including `min_hold`, `max_hold` and the three exit methods (7.2), stop-loss and take-profit, kill switch | todo |
 | M4 | AI decisions | Triggers, snapshot, Claude adapter, cost tracking, auto and manual approval | todo |
-| M5 | Reports and terminal UI | Metrics and baselines from section 8, terminal dashboard | todo |
+| M5 | Reports and terminal UI | Metrics and baselines from section 8, the three benchmarks and the verdict (7.3), terminal dashboard | todo |
 | M6 | Web dashboard | Web UI with the same functions as the terminal | todo |
 | M7 | Backtesting | Download historical candles, replay feed, simulated clock | todo |
 | M8 | Council | Several AI decision makers whose votes are combined | todo |
@@ -318,12 +412,16 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D13 | 2026-12-09 | Automated tests and CI are deferred; they will be added later. Until then `mypy --strict` is the required check. |
 | D14 | 2026-12-09 | Binance.com is reachable from where NeonTape runs (tested REST and WebSocket), so the default endpoint stays `binance`. Its BTC spread was 1 cent, compared with about $12 on Binance.US. |
 | D15 | 2026-12-09 | The core receives only 1m candles (one `kline_1m` stream per symbol). Longer timeframes, such as the 15m review candle, are built from them in code. After a reconnect, missed candles are backfilled from REST so there are no gaps. |
+| D16 | 2026-12-09 | Four trading styles (scalp, day, swing, position) set the time-related defaults; **swing** is the default (section 7.1). |
+| D17 | 2026-12-09 | Holding rules `min_hold` and `max_hold` and three exit methods (fixed, trailing, ai_decides) are enforced in code (section 7.2). |
+| D18 | 2026-12-09 | Earnings means the result after trading fees and AI cost. There are three benchmarks (beat_cash, beat_hold, target); `beat_hold` is the default verdict (section 7.3). |
+| D19 | 2026-12-09 | The coins to trade come from a universe that is refreshed during the run. The default source is Binance 24h volume (no API key); CoinMarketCap, CoinGecko and a fixed list are options. `market.symbols` moves to `[universe] symbols` (section 4.1). |
 
 ## 15. Open questions
 
-1. Default starting amount and coin list (currently 1000 USD, BTC and ETH)?
-2. Daily AI budget (currently 5 USD)? At Opus 5.5 prices a review costs roughly a few cents, so reviews every 15 minutes add up over a day.
-3. Review timeframe: 15m candles to start?
-4. Are the risk defaults in section 7 acceptable?
+1. Default starting amount (currently 1000 USD)?
+2. Daily AI budget (currently 5 USD)? Swing reviews about once an hour; scalp can use the budget in a few hours.
+3. Universe defaults: Binance volume ranking, top 10, at least 50 M USD of daily volume?
+4. Are the risk defaults in section 7 and the style presets in section 7.1 acceptable?
 5. Kill switch: only stop buying, or also sell everything?
 6. When a time-limited run ends: keep open positions for the next run (current default), or sell everything so each run has a clean, final result?
