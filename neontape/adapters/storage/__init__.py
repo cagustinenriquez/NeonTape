@@ -1,0 +1,1 @@
+"""Repository adapters: sqlite, memory."""

@@ -10,9 +10,9 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 
 ## Current state
 
-- Design phase. The milestones and their status are in DESIGN.md, section 13.
-- `neontape/`, `tests/`, `requirements.txt` and `server.py` contain an early draft of the market-data part, written before the design existed. It will be reworked in M0/M1. Don't build on it without checking it against DESIGN.md.
-- `client.py`, `market.proto` and `_backup_pre_hex/` hold the original gRPC price feed, which is shelved (decision D3).
+- M0 (foundations) is done: package layout, `pyproject.toml`, plan loading and validation (`neontape/config.py`, `neontape/domain/plan.py`), and the `neontape run` command. It checks the plan and exits; nothing trades yet.
+- Milestone status: DESIGN.md, section 13.
+- There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 
 ## Hard rules
 
@@ -32,26 +32,25 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 - **Changing a port is a design change.** Other agents' code depends on the Protocols in `ports/`. Record port changes in the DESIGN.md decisions log.
 - **Stay in your lane.** Work on one milestone or module at a time. Don't refactor, reformat or rename files outside your task.
 - **Claim your work.** When you start a milestone, set its status in DESIGN.md section 13 to `in progress (<who>)`; set it to `done` when it is finished and tested.
-- **Tests come with code.** New core logic gets unit tests in `tests/unit/`. Adapters get tests with recorded or fake data in `tests/adapters/`.
-- **Finish cleanly.** Before you hand back, run the tests and the type checker (commands below) and report the result honestly, failures included.
-- **Version control:** the project is moving to git (M0). After that, use one branch per task and never commit directly to `main`.
+- **Tests:** deferred for now (D13); don't add a test suite or CI unless the user asks. When tests are added, core logic gets unit tests in `tests/unit/` and adapters get tests with recorded or fake data in `tests/adapters/`.
+- **Finish cleanly.** Before you hand back, run `mypy neontape` (and the tests, once they exist) and report the result honestly, failures included.
+- **Git:** one branch per task (e.g. `m1-market-data`); never commit directly to `main`.
 
 ## Commands
-
-M0 will create these; until then they may not work yet.
 
 ```bash
 # setup
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"            # add ",web" for the web dashboard
-ant auth login                     # or: export ANTHROPIC_API_KEY=...  (needed only for the Claude decision maker)
+pip install -e ".[dev]"            # later: add ",web" for the web dashboard
+cp plan.example.toml plan.toml     # plan.toml is git-ignored; edit it freely
+ant auth login                     # or: export ANTHROPIC_API_KEY=...  (only needed from M4, the Claude decision maker)
 
 # check
-pytest                             # offline unit and adapter tests
-pytest -m live                     # opt-in: hits Binance / Anthropic
-mypy neontape
+mypy neontape                      # strict; must pass
+# pytest / pytest -m live          # later, when tests are added (D13)
 
 # run
+neontape run                                            # same as python -m neontape run --plan plan.toml
 python -m neontape run --plan plan.toml                 # live Binance data, UI chosen in plan.toml
 python -m neontape run --plan plan.toml --mock          # fake prices, no internet
 python -m neontape run --plan plan.toml --ui web        # web dashboard on localhost:8080

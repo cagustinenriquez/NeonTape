@@ -287,7 +287,7 @@ python -m neontape run --plan plan.toml --duration 15m
 
 | # | Milestone | Done when | Status |
 |---|---|---|---|
-| M0 | Foundations | `pyproject.toml`, package layout, config loading, test setup, git | todo |
+| M0 | Foundations | `pyproject.toml`, package layout, plan loading and validation, `neontape run` command, git (tests deferred, D13) | done |
 | M1 | Market data | Live Binance trades, quotes and 1m candles in `MarketState`, `exchangeInfo` filters, mock feed | todo |
 | M2 | Paper trading core | Account, orders, paper broker with fees, spread and filters, SQLite; manual buy and sell from the terminal; `--duration` and clean shutdown with a session report (section 12.1) | todo |
 | M3 | Risk | All rules in section 7, stop-loss and take-profit, kill switch | todo |
@@ -314,6 +314,8 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D9 | 2026-12-09 | USD is modeled as USDT 1:1. |
 | D10 | 2026-12-09 | The default model is `claude-opus-5-5`; model and effort are configurable. |
 | D11 | 2026-12-09 | A run can be time-limited with `--duration` (15m, 30m, 1h, 6h, 8h, …) or run until stopped (default); every run ends with a clean shutdown and a session report (section 12.1). |
+| D12 | 2026-12-09 | The early code draft and the original gRPC feed are deleted. They remain in git history (commit `9e77e3f`). |
+| D13 | 2026-12-09 | Automated tests and CI are deferred; they will be added later. Until then `mypy --strict` is the required check. |
 
 ## 15. Open questions
 
@@ -323,5 +325,4 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 4. Are the risk defaults in section 7 acceptable?
 5. Is Binance.com reachable from where this runs (it blocks the US), or should it use `binance_us`?
 6. Kill switch: only stop buying, or also sell everything?
-7. Delete or keep the early draft in `neontape/` and the gRPC files (`server.py`, `client.py`, `market.proto`)?
-8. When a time-limited run ends: keep open positions for the next run (current default), or sell everything so each run has a clean, final result?
+7. When a time-limited run ends: keep open positions for the next run (current default), or sell everything so each run has a clean, final result?
