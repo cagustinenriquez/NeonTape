@@ -29,6 +29,32 @@ class OnEnd(StrEnum):
     CLOSE_ALL = "close_all"
 
 
+class UniverseSource(StrEnum):
+    BINANCE_VOLUME = "binance_volume"
+    COINMARKETCAP = "coinmarketcap"
+    COINGECKO = "coingecko"
+    FIXED = "fixed"
+
+
+class Style(StrEnum):
+    SCALP = "scalp"
+    DAY = "day"
+    SWING = "swing"
+    POSITION = "position"
+
+
+class ExitMethod(StrEnum):
+    FIXED = "fixed"
+    TRAILING = "trailing"
+    AI_DECIDES = "ai_decides"
+
+
+class Benchmark(StrEnum):
+    BEAT_CASH = "beat_cash"
+    BEAT_HOLD = "beat_hold"
+    TARGET = "target"
+
+
 @dataclass(frozen=True, slots=True)
 class AccountSettings:
     starting_usd: Decimal
@@ -37,8 +63,37 @@ class AccountSettings:
 
 @dataclass(frozen=True, slots=True)
 class MarketSettings:
-    symbols: tuple[str, ...]
     endpoint: Endpoint
+
+
+@dataclass(frozen=True, slots=True)
+class UniverseSettings:
+    """Which coins the AI may trade (DESIGN.md 4.1)."""
+    source: UniverseSource
+    top_n: int
+    min_volume_usd: Decimal
+    include: tuple[str, ...]
+    exclude: tuple[str, ...]
+    refresh: timedelta
+    symbols: tuple[str, ...]    # only for source = fixed
+
+
+@dataclass(frozen=True, slots=True)
+class StrategySettings:
+    """The chosen style with its presets already applied (DESIGN.md 7.1, 7.2)."""
+    style: Style
+    min_hold: timedelta
+    max_hold: timedelta
+    exit: ExitMethod
+    take_profit_guidance: tuple[Decimal, Decimal | None]   # % range for the AI; None = open-ended
+    min_run: timedelta          # shorter runs get a warning
+
+
+@dataclass(frozen=True, slots=True)
+class GoalSettings:
+    """What counts as earning money (DESIGN.md 7.3)."""
+    benchmark: Benchmark
+    target_pct: Decimal | None  # only for benchmark = target
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +145,9 @@ class RunSettings:
 class Plan:
     account: AccountSettings
     market: MarketSettings
+    universe: UniverseSettings
+    strategy: StrategySettings
+    goal: GoalSettings
     fees: FeeSettings
     ai_budget: AIBudget
     triggers: TriggerSettings

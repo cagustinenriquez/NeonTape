@@ -3,8 +3,10 @@
   BinanceMarketFeed      MarketDataFeed: one combined WebSocket stream with
                          <symbol>@trade, @bookTicker and @kline_1m; candle
                          history from REST /api/v3/klines
-  BinanceExchangeRules   ExchangeRulesProvider: REST /api/v3/exchangeInfo
-  BinanceMarket          builds both for an endpoint and owns the HTTP client
+  BinanceExchangeRules   ExchangeRulesProvider: REST /api/v3/exchangeInfo,
+                         24h volumes (/api/v3/ticker/24hr) and asset tags
+  BinanceVolumeCoinList  CoinListProvider: coins ranked by 24h volume
+  BinanceMarket          builds them for an endpoint and owns the HTTP client
 """
 import asyncio
 import json
@@ -30,6 +32,9 @@ URLS: dict[Endpoint, tuple[str, str]] = {   # (REST, WebSocket)
     Endpoint.BINANCE_US: ("https://api.binance.us", "wss://stream.binance.us:9443"),
 }
 INVALID_SYMBOL = -1121
+# Public asset list used by binance.com's own website; the only public source of
+# tags such as "stablecoin" and "bStocks". Not an official API: used best effort.
+ASSET_TAGS_URL = "https://www.binance.com/bapi/asset/v2/public/asset/asset/get-all-asset"
 
 
 def _now_ms() -> int:
@@ -99,8 +104,29 @@ class _Rest:
 
 
 class BinanceExchangeRules:
-    def __init__(self, rest: _Rest):
+    def __init__(self, rest: _Rest, tags_url: str | None):
         self._rest = rest
+        self._tags_url = tags_url
+        self._volumes: tuple[float, str, dict[str, Decimal]] | None = None
+
+    async def quote_volumes_24h(self, quote_asset: str) -> dict[str, Decimal]:
+        # The coin list and the volume filter both need this; fetch once per minute at most.
+        if self._volumes and self._volumes[1] == quote_asset and time.monotonic() - self._volumes[0] < 60:
+            return self._volumes[2]
+        rows = await self._rest.get("/api/v3/ticker/24hr", {"type": "MINI"})
+        volumes = {r["symbol"]: Decimal(r["quoteVolume"]) for r in rows if r["symbol"].endswith(quote_asset)}
+        self._volumes = (time.monotonic(), quote_asset, volumes)
+        return volumes
+
+    async def asset_tags(self) -> dict[str, frozenset[str]]:
+        if self._tags_url is None:
+            return {}
+        try:
+            body = await self._rest.get(self._tags_url, {})
+            return {a["assetCode"]: frozenset(a.get("tags") or ()) for a in body["data"]}
+        except (MarketError, KeyError, TypeError) as e:
+            log.warning("could not load Binance asset tags: %s", e)
+            return {}
 
     async def rules(self, symbols: Sequence[str]) -> dict[str, SymbolRules]:
         try:
@@ -128,6 +154,17 @@ class BinanceExchangeRules:
         if missing:
             raise UnknownSymbols(missing)
         return rules
+
+
+class BinanceVolumeCoinList:
+    def __init__(self, exchange: BinanceExchangeRules, quote_asset: str):
+        self._exchange = exchange
+        self._quote = quote_asset
+
+    async def ranked_coins(self, limit: int) -> list[str]:
+        volumes = await self._exchange.quote_volumes_24h(self._quote)
+        ranked = sorted(volumes.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+        return [symbol.removesuffix(self._quote) for symbol, _ in ranked]
 
 
 class BinanceMarketFeed:
@@ -176,7 +213,7 @@ class BinanceMarket:
         self._http = httpx.AsyncClient(base_url=rest_url, timeout=10.0)
         rest = _Rest(self._http)
         self.feed = BinanceMarketFeed(ws_url, rest)
-        self.rules = BinanceExchangeRules(rest)
+        self.rules = BinanceExchangeRules(rest, ASSET_TAGS_URL if endpoint == Endpoint.BINANCE else None)
 
     async def aclose(self) -> None:
         await self._http.aclose()
