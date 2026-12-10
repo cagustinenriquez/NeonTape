@@ -179,13 +179,17 @@ def format_report(r: SessionReport) -> str:
         f"Start equity     {r.start_equity:>14,.2f} {q}",
         f"End equity       {r.end_equity:>14,.2f} {q}   (coins valued at bid minus selling fee)",
         f"Trading fees     {r.fees_paid:>14,.2f} {q}   (included in equity)",
-        f"AI cost          {r.ai_cost:>14,.2f} {q}",
+        f"AI cost          {r.ai_cost:>14,.{4 if 0 < r.ai_cost < Decimal('0.01') else 2}f} {q}",
         f"RESULT           {r.result:>+14,.2f} {q}   ({r.result_pct:+.2f} %)",
         thin,
         "Compared with (same period, same fees):",
     ]
     lines += [f"  {name:<15}{pct:>+10.2f} %" for name, pct in r.baselines.items()]
-    lines += [f"VERDICT          {'WIN' if won else 'NO WIN'}: goal was to {rule}", thin]
+    if won and r.result < 0:      # e.g. beat_hold met in a falling market: say plainly that money was lost
+        verdict = f"WIN, but money was lost ({r.result_pct:+.2f} %): goal was to {rule}"
+    else:
+        verdict = f"{'WIN' if won else 'NO WIN'}: goal was to {rule}"
+    lines += [f"VERDICT          {verdict}", thin]
 
     c = r.curve
     if c is not None:
