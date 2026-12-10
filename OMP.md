@@ -36,7 +36,7 @@ You are continuing work on **NeonTape**, a paper-trading simulator: an AI trades
 ## Next tasks (see TODO.md for details)
 
 1. **First real Claude run:** only after the user signs in (`ant auth login` or `ANTHROPIC_API_KEY`) and approves the cost (about 0.10–0.30 USD). Then remove the "not yet run against the real API" notes from DESIGN.md and AGENTS.md.
-2. **OpenRouter is the default AI** (D26, D27: `deepseek/deepseek-v4.1-flash`); a run with a real key is still to do (costs money, ask first).
+2. **OpenRouter is the default AI** (D26, D27: `deepseek/deepseek-v4.1-flash`); verified with a real key in a live run (about 0.001 USD per review).
 3. **Post-MVP items** from DESIGN.md 13.1: manual approval, the `ai_decides` exit in a run, the terminal dashboard, then M6–M8.
 4. **Tests and CI:** only when the user asks (D13).
 

@@ -8,11 +8,9 @@ What's left after the MVP path (M2 → M3 → M4 → M5). [DESIGN.md](DESIGN.md)
   `neontape run --plan plan.example.toml --ai anthropic --duration 15m --db data/claude-test.db`
   Check: the startup check passes, the structured output is accepted, the decision log has tokens and cost, and caching shows `cache read` > 0 on the second review. Then remove the "not yet run against the real API" notes from DESIGN.md (M4 row, 13.1) and AGENTS.md.
 
-## Other models via OpenRouter (built, D26)
+## Other models via OpenRouter (done, D26, D27)
 
-- [ ] Run the default model (`deepseek/deepseek-v4.1-flash`, D27) for real: needs `OPENROUTER_API_KEY` and costs money (ask first; about 0.002 USD per review, estimated):
-  `neontape run --duration 15m --db data/or-test.db`
-  Checked so far: offline with recorded data, and live with a fake key (model list read, 401 counted as hold).
+- Verified with a real key on 2026-12-09: a 15-minute live run with `deepseek/deepseek-v4.1-flash` made 2 reviews (2 buys, 1 hold) at about 0.001 USD each.
 
 ## Left out of the MVP (DESIGN.md 13.1)
 
