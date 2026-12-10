@@ -53,6 +53,7 @@ _SPAN_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelt
 
 class AIProvider(StrEnum):
     ANTHROPIC = "anthropic"     # Claude (costs money per review)
+    OPENROUTER = "openrouter"   # any model on OpenRouter (costs money per review), D26
     RULE_BASED = "rule_based"   # simple built-in rules, free: tests the pipeline
     NONE = "none"               # no AI: manual trading only
 
@@ -451,6 +452,9 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
         r.problems.append('goal.target_pct: required when benchmark = "target"')
     if goal.benchmark != Benchmark.TARGET and goal.target_pct is not None:
         r.problems.append('goal.target_pct: only used when benchmark = "target"')
+    if ai.provider == AIProvider.OPENROUTER and "/" not in ai.model:
+        r.problems.append(f'ai.model: {ai.model!r} is not an OpenRouter model ID; use one like "openai/gpt-5" '
+                          "(see https://openrouter.ai/models)")
     if ai.provider == AIProvider.ANTHROPIC and ai.price is None and not r.problems:
         r.problems.append(f"ai: no known prices for model {ai.model!r}; add " + ", ".join(PRICE_KEYS)
                           + " (USD per million tokens) so the AI cost can be tracked")

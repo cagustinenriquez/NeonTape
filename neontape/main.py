@@ -28,9 +28,10 @@ from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
-    AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
+    KNOWN_PRICES, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
+from neontape.domain.decision import ModelPrice
 from neontape.domain.market import MarketError
 from neontape.domain.plan import ApprovalMode, UniverseSource
 from neontape.domain.trading import FeeModel
@@ -43,6 +44,7 @@ STATUS_EVERY_SECONDS = 60
 QUOTE_WAIT_SECONDS = 20
 DEFAULT_DB = Path("data/account.db")
 API_KEY_ENV = {UniverseSource.COINMARKETCAP: "CMC_API_KEY", UniverseSource.COINGECKO: "COINGECKO_API_KEY"}
+OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY"
 
 
 def _duration_arg(text: str) -> timedelta | None:
@@ -75,6 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--ai", choices=[p.value for p in AIProvider], default=None,
                      help="decision maker: anthropic (Claude, paid), rule_based (free, for testing) or none "
                           "(overrides [ai] provider)")
+    run.add_argument("--model", default=None,
+                     help="AI model (overrides [ai] model), e.g. claude-opus-5-5 or, with --ai openrouter, "
+                          "openai/gpt-5")
     run.add_argument("--mock", action="store_true", help="use fake prices instead of Binance (no internet needed)")
     run.add_argument("--db", type=Path, default=DEFAULT_DB,
                      help=f"account database (default: {DEFAULT_DB}); delete it or use another path to start over")
@@ -85,10 +90,20 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     plan, ui = cfg.plan, cfg.ui
     if args.duration is not _NOT_GIVEN:
         plan = dataclasses.replace(plan, run=dataclasses.replace(plan.run, duration=args.duration))
-    if args.ai is not None:
-        cfg = dataclasses.replace(cfg, ai=dataclasses.replace(cfg.ai, provider=AIProvider(args.ai)))
-        if cfg.ai.provider == AIProvider.ANTHROPIC and cfg.ai.price is None:
-            raise SetupError(f"no known prices for model {cfg.ai.model}; add them to [ai] (see plan.example.toml)")
+    if args.ai is not None or args.model is not None:
+        ai = cfg.ai
+        provider = AIProvider(args.ai) if args.ai is not None else ai.provider
+        model = args.model or ai.model
+        price = ai.price
+        if model != ai.model:
+            known = KNOWN_PRICES.get(model)
+            price = ModelPrice(*(Decimal(x) for x in known)) if known else None
+        cfg = dataclasses.replace(cfg, ai=dataclasses.replace(ai, provider=provider, model=model, price=price))
+        if provider == AIProvider.ANTHROPIC and price is None:
+            raise SetupError(f"no known prices for model {model}; add them to [ai] (see plan.example.toml)")
+        if provider == AIProvider.OPENROUTER and "/" not in model:
+            raise SetupError(f"{model!r} is not an OpenRouter model ID; pass one like --model openai/gpt-5 "
+                             "(see https://openrouter.ai/models)")
     if args.ui is not None:
         terminal, web = args.ui
         ui = dataclasses.replace(ui, terminal=terminal, web=web)
@@ -135,18 +150,27 @@ def _describe_ai(cfg: AppConfig) -> str:
         return "none (manual trading only)"
     if ai.provider == AIProvider.RULE_BASED:
         return "rule_based (simple built-in rules, free; for testing the pipeline)"
+    if ai.provider == AIProvider.OPENROUTER:
+        return (f"{ai.model} via OpenRouter (effort {ai.effort.value}), budget {budget.max_cost_per_day_usd} "
+                f"USD/day, at least {budget.min_seconds_between_reviews} s between reviews")
     return (f"{ai.model} (effort {ai.effort.value}), budget {budget.max_cost_per_day_usd} USD/day, "
             f"at least {budget.min_seconds_between_reviews} s between reviews")
 
 
 async def _check_decision_maker(maker: DecisionMaker | None) -> None:
     from neontape.adapters.ai.claude import ClaudeDecisionMaker
+    from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
     if isinstance(maker, ClaudeDecisionMaker):
         try:
             log.info("AI: %s is ready", await maker.check())
         except Exception as e:
             raise SetupError(f"Claude is not available: {e}\nSign in with `ant auth login` or set "
                              "ANTHROPIC_API_KEY; or run with --ai rule_based (free) or --ai none") from None
+    elif isinstance(maker, OpenRouterDecisionMaker):
+        try:
+            log.info("AI: %s is ready", await maker.check())
+        except Exception as e:
+            raise SetupError(f"OpenRouter is not available: {e}") from None
 
 
 def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
@@ -160,6 +184,13 @@ def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
     if ai.provider == AIProvider.RULE_BASED:
         from neontape.adapters.ai.rule_based import RuleBasedDecisionMaker
         return RuleBasedDecisionMaker()
+    if ai.provider == AIProvider.OPENROUTER:
+        from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
+        key = os.environ.get(OPENROUTER_KEY_ENV, "").strip()
+        if not key:
+            raise SetupError(f"OpenRouter needs an API key in the environment variable {OPENROUTER_KEY_ENV}; "
+                             "or run with --ai rule_based (free) or --ai none")
+        return OpenRouterDecisionMaker(ai.model, ai.effort.value, key)
     from neontape.adapters.ai.claude import ClaudeDecisionMaker
     assert ai.price is not None     # checked when the plan was loaded
     return ClaudeDecisionMaker(ai.model, ai.effort.value, ai.price)
@@ -348,6 +379,9 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await market.aclose()
+        closer = getattr(maker, "aclose", None)
+        if closer is not None:
+            await closer()
         repo.close()
 
 

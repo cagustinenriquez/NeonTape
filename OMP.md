@@ -11,7 +11,7 @@ You are continuing work on **NeonTape**, a paper-trading simulator: an AI trades
    - time comes from the `Clock` port;
    - AI output is untrusted;
    - never commit secrets.
-2. [DESIGN.md](DESIGN.md): the source of truth. Section 13 has milestone status, 13.1 the MVP, 14 the decisions log (D1–D25), 15 the open questions.
+2. [DESIGN.md](DESIGN.md): the source of truth. Section 13 has milestone status, 13.1 the MVP, 14 the decisions log (D1–D26), 15 the open questions.
 3. [TODO.md](TODO.md): what's left, in priority order.
 
 ## Where things stand
@@ -24,7 +24,7 @@ You are continuing work on **NeonTape**, a paper-trading simulator: an AI trades
 
 ## Working rules (agreed with the user)
 
-- **Design before code.** For anything DESIGN.md doesn't describe, propose it, wait for the user's OK, record it in DESIGN.md (decisions log, next is D26), then code. A question like "can we use X?" is not a go-ahead.
+- **Design before code.** For anything DESIGN.md doesn't describe, propose it, wait for the user's OK, record it in DESIGN.md (decisions log, next is D27), then code. A question like "can we use X?" is not a go-ahead.
 - **Changing a port is a design change.** The Protocols in `neontape/ports/` count as ports; record the change in the decisions log.
 - **One branch per task**, never commit to `main`. Commits use the repo-local git identity (already configured). End commit messages with a `Co-Authored-By` line for your model.
 - **Ask before pushing** and before opening a pull request. **Never merge pull requests:** the user merges them.
@@ -36,7 +36,7 @@ You are continuing work on **NeonTape**, a paper-trading simulator: an AI trades
 ## Next tasks (see TODO.md for details)
 
 1. **First real Claude run:** only after the user signs in (`ant auth login` or `ANTHROPIC_API_KEY`) and approves the cost (about 0.10–0.30 USD). Then remove the "not yet run against the real API" notes from DESIGN.md and AGENTS.md.
-2. **OpenRouter decision maker:** the design is proposed in TODO.md but **not approved**. Get the user's OK first. Check OpenRouter's current API: request format, structured-output support, the `/api/v1/models` pricing fields and the per-call cost fields. It was unreachable from the previous environment, so don't write it from memory.
+2. **OpenRouter decision maker:** built (D26); a run with a real key is still to do (costs money, ask first).
 3. **Post-MVP items** from DESIGN.md 13.1: manual approval, the `ai_decides` exit in a run, the terminal dashboard, then M6–M8.
 4. **Tests and CI:** only when the user asks (D13).
 
