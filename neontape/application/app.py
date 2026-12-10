@@ -1,8 +1,9 @@
 """Paper-trading session: the TradingApp port implementation (DESIGN.md 9.2, 12.1).
 
 Owns the session lifecycle: start (record the starting equity and prices for
-the baselines), watch (equity snapshots, the `target` goal), stop and finish
-(cancel open orders, optionally sell everything, build and save the report).
+the baselines), watch (equity snapshots, risk state, max_hold, the `target`
+goal), stop and finish (cancel open orders, optionally sell everything, build
+and save the report).
 """
 import asyncio
 import logging
@@ -10,8 +11,10 @@ from decimal import Decimal
 
 from neontape.application.report import SessionTracker, format_report
 from neontape.application.trading import TradingService
-from neontape.domain.plan import Benchmark, OnEnd, Plan
+from neontape.domain.account import Position
+from neontape.domain.plan import Benchmark, KillSwitchAction, OnEnd, Plan
 from neontape.domain.report import PositionLine, SessionReport
+from neontape.domain.risk import Level, RiskStatus
 from neontape.domain.trading import Order, Origin
 from neontape.ports.outbound import Clock, Repository
 
@@ -58,12 +61,30 @@ class PaperTradingApp:
             if now - last_snapshot >= EQUITY_SNAPSHOT_SECONDS * 1000:
                 self._repo.save_equity(now, equity)
                 last_snapshot = now
+            await self._check_risk(equity)
+            for symbol in self._trading.overdue():
+                # M4 will ask the AI to sell or keep (DESIGN.md 7.2); until then it is sold.
+                await self._trading.exit_position(symbol, "max_hold reached")
+            self._trading.save_if_levels_moved()
             if goal.benchmark == Benchmark.TARGET and goal.target_pct is not None:
                 pct = self._tracker.result_pct(equity)
                 if pct >= goal.target_pct:
                     log.info("target +%s %% reached (%+.2f %%): selling everything", goal.target_pct, pct)
                     await self._trading.close_all("target reached")
                     self.stop(f"target +{goal.target_pct} % reached")
+
+    async def _check_risk(self, equity: Decimal) -> None:
+        risk = self._trading.risk
+        for event in risk.update(equity):
+            if event == "daily_limit":
+                log.warning("RISK daily loss limit (-%s %%) reached: no new buys until tomorrow (UTC)",
+                            risk.settings.daily_loss_limit_pct)
+            elif event == "kill_switch":
+                action = risk.settings.on_kill_switch
+                log.warning("RISK kill switch: %s. Buying stopped; type 'resume' to continue%s", risk.kill_reason,
+                            "; selling everything" if action == KillSwitchAction.CLOSE_ALL else "")
+                if action == KillSwitchAction.CLOSE_ALL:
+                    await self._trading.close_all("kill switch")
 
     def stop(self, reason: str) -> None:
         if not self.stopped.is_set():
@@ -82,8 +103,14 @@ class PaperTradingApp:
         return report
 
     # --- TradingApp port ---------------------------------------------------
-    async def buy(self, symbol: str, quote_amount: Decimal, limit_price: Decimal | None = None) -> Order:
+    async def buy(self, symbol: str, quote_amount: Decimal, limit_price: Decimal | None = None,
+                  stop_loss: Level | None = None, take_profit: Level | None = None) -> Order:
+        if stop_loss is None:
+            stop_loss = Level(self._plan.risk.max_stop_loss_pct, True)
+        if take_profit is None:
+            take_profit = Level(self._plan.strategy.take_profit_guidance[0], True)
         return await self._trading.buy(symbol, quote_amount=quote_amount, limit_price=limit_price,
+                                       stop_loss=stop_loss, take_profit=take_profit,
                                        origin=Origin.MANUAL, reason="typed by the user")
 
     async def sell(self, symbol: str, *, quantity: Decimal | None = None, fraction: Decimal | None = None,
@@ -106,8 +133,28 @@ class PaperTradingApp:
         for s, p in sorted(acct.positions.items()):
             price = self._trading.price(s)
             value = fees.liquidation_value(p.quantity, price) if price is not None else Decimal(0)
-            lines.append(PositionLine(s, p.quantity, p.avg_entry, price, value, value - p.cost))
+            lines.append(self._line(p, price, value))
         return acct.balance(acct.quote_asset), self._trading.equity(), lines
+
+    @staticmethod
+    def _line(p: Position, price: Decimal | None, value: Decimal) -> PositionLine:
+        return PositionLine(p.symbol, p.quantity, p.avg_entry, price, value, value - p.cost,
+                            p.stop_loss, p.take_profit, p.trail_pct is not None, p.hold_until_ms)
+
+    def set_levels(self, symbol: str, stop_loss: Level | None, take_profit: Level | None) -> PositionLine:
+        p = self._trading.set_levels(symbol, stop_loss, take_profit)
+        price = self._trading.price(symbol)
+        value = self._trading.fees.liquidation_value(p.quantity, price) if price is not None else Decimal(0)
+        log.info("LEVELS %s: stop %s, take-profit %s", symbol, p.stop_loss, p.take_profit)
+        return self._line(p, price, value)
+
+    def risk_status(self) -> RiskStatus:
+        return self._trading.risk.status(self._trading.equity())
+
+    def resume(self) -> None:
+        equity = self._trading.equity()
+        self._trading.risk.resume(equity)
+        log.info("RISK kill switch cleared by the user; drawdown measured from %.2f", equity)
 
     def report(self) -> SessionReport:
         _, equity, positions = self.portfolio()

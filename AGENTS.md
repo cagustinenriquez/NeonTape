@@ -10,10 +10,11 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 
 ## Current state
 
-- M0, M1, M1b and M2 are done. `neontape run` checks the plan, picks the coins (DESIGN.md 4.1), streams live prices (or mock prices with `--mock`), opens the paper account (`--db`, default `data/account.db`), accepts typed buy and sell commands, and ends with a session report. The AI arrives in M4; the MVP path is in DESIGN.md 13.1.
+- M0, M1, M1b, M2 and M3 are done. `neontape run` checks the plan, picks the coins (DESIGN.md 4.1), streams live prices (or mock prices with `--mock`), opens the paper account (`--db`, default `data/account.db`), accepts typed buy and sell commands (with stop-loss and take-profit) through the risk check, enforces the exits and the kill switch, and ends with a session report. The AI arrives in M4; the MVP path is in DESIGN.md 13.1.
 - Market data code: `domain/market.py` (types), `ports/outbound.py` (`MarketDataFeed`, `ExchangeRulesProvider`, `CoinListProvider`, `Clock`), `application/market_state.py` and `market_data.py`, `adapters/market/binance.py`, `coin_lists.py` and `mock.py`.
 - Universe, style and goal: `domain/universe.py` (filters), `domain/strategy.py` (style presets), `domain/plan.py`, `application/universe.py`, `config.py`.
 - Paper trading: `domain/trading.py` (orders, fills, fees, filters), `domain/account.py`, `domain/report.py`, `application/trading.py`, `application/app.py` (session, `TradingApp` port), `application/report.py`, `adapters/broker/paper.py`, `adapters/storage/sqlite.py`, `adapters/ui/terminal.py`.
+- Risk: `domain/risk.py` (the rules as pure functions, exit levels, trailing stop), `application/risk.py` (`RiskManager`: peak equity, daily limit, kill switch, order rate); `TradingService` runs the checks and the engine exits.
 - Milestone status: DESIGN.md, section 13.
 - There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 
