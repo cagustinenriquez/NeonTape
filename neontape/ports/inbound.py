@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Protocol
 
+from neontape.domain.decision import AIStatus
 from neontape.domain.report import PositionLine, SessionReport
 from neontape.domain.risk import Level, RiskStatus
 from neontape.domain.trading import Order
@@ -40,6 +41,12 @@ class TradingApp(Protocol):
         ...
 
     def risk_status(self) -> RiskStatus: ...
+
+    def review_now(self) -> bool:
+        """Ask the AI for a review at the next chance; False if there is no AI."""
+        ...
+
+    def ai_status(self) -> AIStatus: ...
 
     def resume(self) -> None:
         """Clear the kill switch."""

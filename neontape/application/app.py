@@ -9,9 +9,11 @@ import asyncio
 import logging
 from decimal import Decimal
 
+from neontape.application.decisions import DecisionCycle
 from neontape.application.report import SessionTracker, format_report
 from neontape.application.trading import TradingService
 from neontape.domain.account import Position
+from neontape.domain.decision import AIStatus
 from neontape.domain.plan import Benchmark, KillSwitchAction, OnEnd, Plan
 from neontape.domain.report import PositionLine, SessionReport
 from neontape.domain.risk import Level, RiskStatus
@@ -32,8 +34,13 @@ class PaperTradingApp:
         self._clock = clock
         self._tracker = SessionTracker(plan.goal, trading.fees)
         self._session_id = 0
+        self.ai: DecisionCycle | None = None
         self.stopped = asyncio.Event()
         self.stop_reason = ""
+
+    @property
+    def start_equity(self) -> Decimal:
+        return self._tracker.start_equity
 
     @property
     def quote_asset(self) -> str:
@@ -62,12 +69,12 @@ class PaperTradingApp:
                 self._repo.save_equity(now, equity)
                 last_snapshot = now
             await self._check_risk(equity)
-            for symbol in self._trading.overdue():
-                # M4 will ask the AI to sell or keep (DESIGN.md 7.2); until then it is sold.
-                await self._trading.exit_position(symbol, "max_hold reached")
+            if self.ai is None:     # with an AI, the decision cycle reviews these (DESIGN.md 7.2)
+                for symbol in self._trading.overdue():
+                    await self._trading.exit_position(symbol, "max_hold reached (no AI)")
             self._trading.save_if_levels_moved()
             if goal.benchmark == Benchmark.TARGET and goal.target_pct is not None:
-                pct = self._tracker.result_pct(equity)
+                pct = self._tracker.result_pct(equity, self.ai.session_cost if self.ai else Decimal(0))
                 if pct >= goal.target_pct:
                     log.info("target +%s %% reached (%+.2f %%): selling everything", goal.target_pct, pct)
                     await self._trading.close_all("target reached")
@@ -151,6 +158,18 @@ class PaperTradingApp:
     def risk_status(self) -> RiskStatus:
         return self._trading.risk.status(self._trading.equity())
 
+    def review_now(self) -> bool:
+        if self.ai is None:
+            return False
+        self.ai.request("user", "the user asked for a review")
+        return True
+
+    def ai_status(self) -> AIStatus:
+        a, budget = self.ai, self._plan.ai_budget.max_cost_per_day_usd
+        if a is None:
+            return AIStatus("none", 0, False, Decimal(0), Decimal(0), budget, None)
+        return AIStatus(a.maker_name, a.reviews, a.reviewing, a.session_cost, a.cost_today(), budget, a.last)
+
     def resume(self) -> None:
         equity = self._trading.equity()
         self._trading.risk.resume(equity)
@@ -161,7 +180,8 @@ class PaperTradingApp:
         st, t = self._trading.stats, self._tracker
         return SessionReport(
             started_ms=t.started_ms, ended_ms=self._clock.now_ms(), start_equity=t.start_equity,
-            end_equity=equity, fees_paid=st.fees_paid, ai_cost=Decimal(0), fills=st.fills,
+            end_equity=equity, fees_paid=st.fees_paid,
+            ai_cost=self.ai.session_cost if self.ai is not None else Decimal(0), fills=st.fills,
             realized_pnl=st.realized_pnl, positions=positions, baselines=t.baselines(self._trading.bids()),
             benchmark=self._plan.goal.benchmark, target_pct=self._plan.goal.target_pct,
             account_start=self._trading.account.starting_usd, quote_asset=self.quote_asset,

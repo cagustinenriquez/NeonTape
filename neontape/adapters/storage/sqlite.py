@@ -9,6 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from neontape.domain.account import Account, Position
+from neontape.domain.decision import AIUsage, DecisionRecord
 from neontape.domain.trading import Fill, Order, OrderStatus, OrderType, Origin, Side
 
 SCHEMA = """
@@ -29,6 +30,12 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (time_ms INTEGER PRIMARY KEY, equity
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, started_ms INTEGER NOT NULL, ended_ms INTEGER,
     start_equity TEXT NOT NULL, end_equity TEXT, summary TEXT NOT NULL, report TEXT);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, time_ms INTEGER NOT NULL, trigger TEXT NOT NULL,
+    maker TEXT NOT NULL, model TEXT NOT NULL, snapshot_summary TEXT NOT NULL, response TEXT NOT NULL,
+    outcome TEXT NOT NULL, error TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, cost_usd TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL);
 """
 
 
@@ -150,6 +157,26 @@ class SqliteRepository:
         """Creation times of orders placed by the user or the AI (not engine exits)."""
         return [int(r[0]) for r in self._db.execute(
             "SELECT created_ms FROM orders WHERE created_ms >= ? AND origin != ?", (since_ms, Origin.SYSTEM.value))]
+
+    def save_decision(self, r: DecisionRecord) -> None:
+        u = r.usage
+        with self._db:
+            self._db.execute(
+                "INSERT INTO decisions (time_ms, trigger, maker, model, snapshot_summary, response, outcome, error, "
+                "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (r.time_ms, r.trigger, r.maker, r.model, r.snapshot_summary, r.response, r.outcome, r.error,
+                 u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, str(r.cost_usd),
+                 r.latency_ms))
+
+    def recent_decisions(self, n: int) -> list[DecisionRecord]:
+        rows = self._db.execute(
+            "SELECT time_ms, trigger, maker, model, snapshot_summary, response, outcome, error, input_tokens, "
+            "output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms "
+            "FROM decisions ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+        return [DecisionRecord(int(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], r[7],
+                               AIUsage(int(r[8]), int(r[9]), int(r[10]), int(r[11])), Decimal(r[12]), int(r[13]))
+                for r in reversed(rows)]
 
     def save_equity(self, time_ms: int, equity: Decimal) -> None:
         with self._db:

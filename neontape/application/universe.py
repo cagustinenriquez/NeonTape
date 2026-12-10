@@ -80,8 +80,10 @@ class UniverseService:
 
 
 async def keep_universe_fresh(universe: UniverseService, market: MarketDataService, clock: Clock,
-                              every_seconds: float, held: Callable[[], set[str]]) -> None:
-    """Rebuild the universe periodically. Coins still held stay tracked (DESIGN.md 4.1)."""
+                              every_seconds: float, held: Callable[[], set[str]],
+                              on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
+    """Rebuild the universe periodically. Coins still held stay tracked (DESIGN.md 4.1);
+    `on_change` gets the new universe (the coins the AI may buy)."""
     while True:
         await clock.sleep(every_seconds)
         try:
@@ -91,3 +93,5 @@ async def keep_universe_fresh(universe: UniverseService, market: MarketDataServi
             continue
         keep = [x for x in held() if x not in u.symbols]
         await market.set_symbols(u.symbols + tuple(keep), u.rules)
+        if on_change is not None:
+            on_change(u.symbols)

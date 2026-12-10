@@ -13,6 +13,7 @@ requires-python = ">=3.12"
 dependencies = [
     "websockets>=13",   # M1: Binance live stream
     "httpx>=0.27",      # M1: Binance REST (exchangeInfo, klines)
+    "anthropic>=2.19",  # M4: Claude decision maker
 ]
 
 [project.optional-dependencies]

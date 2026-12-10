@@ -28,6 +28,8 @@ HELP = """Commands (COIN can be BTC or BTCUSDT; amounts in USD):
   orders                          list open orders
   portfolio  (or p)               cash, equity, positions and their exit levels
   risk                            drawdown, daily result, order rate, kill switch
+  ai                              AI reviews, cost and the last decision
+  review                          ask the AI for a review now
   resume                          clear the kill switch
   report                          the session report so far
   stop                            end the run (same as Ctrl+C)
@@ -157,6 +159,20 @@ class TerminalCommands:
                      f"orders in the last hour: {r.orders_last_hour}/{r.max_orders_per_hour}",
                      f"kill switch: ACTIVE ({r.kill_reason}); type 'resume' to clear" if r.kill_switch
                      else "kill switch: off"]
+            return "\n".join(lines)
+        if cmd == "review":
+            return "review requested" if self._app.review_now() else "no AI in this run ([ai] provider = none)"
+        if cmd == "ai":
+            a = self._app.ai_status()
+            if a.maker == "none":
+                return "no AI in this run ([ai] provider = none)"
+            lines = [f"{a.maker}: {a.reviews} review(s) this session{' (reviewing now)' if a.reviewing else ''}, "
+                     f"cost {a.cost_session:.4f} USD; today {a.cost_today:.4f} of {a.budget_per_day} USD"]
+            if a.last is not None:
+                when = datetime.fromtimestamp(a.last.time_ms / 1000).strftime("%H:%M:%S")
+                lines.append(f"last review {when} [{a.last.trigger}]"
+                             + (f" error: {a.last.error}" if a.last.error else ""))
+                lines += [f"  {line}" for line in a.last.outcome.splitlines()]
             return "\n".join(lines)
         if cmd == "resume":
             if not self._app.risk_status().kill_switch:

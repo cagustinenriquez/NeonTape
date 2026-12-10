@@ -1,11 +1,18 @@
 """Market data as the core sees it (DESIGN.md 9.1). Prices and sizes are Decimal.
 
-The core only receives 1-minute candles; longer timeframes (e.g. the 15m review
-candle) are built from them in code (D15).
+The live stream carries only 1-minute candles (D15). Longer candles for the AI
+snapshot are fetched from history when a review runs (D24).
 """
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypeAlias
+
+_UNIT_MS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
+
+
+def interval_ms(interval: str) -> int:
+    """Length of a Binance candle interval such as "15m", "1h" or "1d"."""
+    return int(interval[:-1]) * _UNIT_MS[interval[-1]]
 
 
 @dataclass(frozen=True, slots=True)

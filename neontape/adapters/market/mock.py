@@ -9,7 +9,7 @@ import time
 from collections.abc import Sequence
 from decimal import Decimal
 
-from neontape.domain.market import Candle, FeedStatus, Quote, SymbolRules, Trade
+from neontape.domain.market import Candle, FeedStatus, Quote, SymbolRules, Trade, interval_ms
 from neontape.ports.outbound import MarketEventSink
 
 START_PRICES = {"BTCUSDT": 50_000.0, "ETHUSDT": 1_500.0, "SOLUSDT": 90.0, "XRPUSDT": 1.2, "BNBUSDT": 600.0}
@@ -34,20 +34,21 @@ class MockMarketFeed:
     def _price(self, symbol: str) -> float:
         return self._prices.setdefault(symbol, START_PRICES.get(symbol, 100.0))
 
-    def _walk(self, price: float) -> float:
-        return price * (1 + self._rng.gauss(0, 0.0003))
+    def _walk(self, price: float, minutes: float = 1) -> float:
+        return price * (1 + self._rng.gauss(0, 0.0003 * minutes ** 0.5))
 
-    async def recent_candles(self, symbol: str, limit: int) -> list[Candle]:
+    async def recent_candles(self, symbol: str, limit: int, interval: str = "1m") -> list[Candle]:
         """Synthetic history that ends at the current mock price."""
         now = int(time.time() * 1000)
-        current_open = now // MINUTE_MS * MINUTE_MS
+        step = interval_ms(interval)
+        current_open = now // step * step
         close = self._price(symbol)
         candles: list[Candle] = []
         for i in range(1, limit + 1):                   # walk backwards in time
-            open_ = self._walk(close)
+            open_ = self._walk(close, step / MINUTE_MS)
             hi, lo = max(open_, close) * 1.0002, min(open_, close) * 0.9998
-            start = current_open - i * MINUTE_MS
-            candles.append(Candle(symbol, "1m", start, start + MINUTE_MS - 1, _d(open_), _d(hi), _d(lo),
+            start = current_open - i * step
+            candles.append(Candle(symbol, interval, start, start + step - 1, _d(open_), _d(hi), _d(lo),
                                   _d(close), _d(self._rng.uniform(5, 50), 4), closed=True))
             close = open_
         return candles[::-1]
