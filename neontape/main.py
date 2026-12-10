@@ -28,7 +28,7 @@ from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
-    KNOWN_PRICES, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
+    DEFAULT_MODELS, KNOWN_PRICES, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
 from neontape.domain.decision import ModelPrice
@@ -94,6 +94,8 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         ai = cfg.ai
         provider = AIProvider(args.ai) if args.ai is not None else ai.provider
         model = args.model or ai.model
+        if args.model is None and not model_fits(provider, model):     # e.g. --ai anthropic with an OpenRouter plan
+            model = DEFAULT_MODELS.get(provider, model)
         price = ai.price
         if model != ai.model:
             known = KNOWN_PRICES.get(model)

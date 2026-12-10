@@ -36,14 +36,15 @@ rate         = "0.001"           # 0.1 % per side (Binance spot, regular user)
 slippage_bps = "2"               # extra cost on market orders, in basis points
 
 [ai]
-provider = "anthropic"           # anthropic (Claude, paid) | openrouter (any model, paid; key in OPENROUTER_API_KEY)
-                                 # | rule_based (free, for testing) | none (manual only)
-model    = "claude-opus-5-5"     # with openrouter: an OpenRouter model ID, e.g. "openai/gpt-5"
+provider = "openrouter"          # openrouter (any model, paid; key in OPENROUTER_API_KEY) | anthropic (Claude, paid;
+                                 # `ant auth login` or ANTHROPIC_API_KEY) | rule_based (free, for testing) | none
+model    = "deepseek/deepseek-v4.1-flash"  # any ID from https://openrouter.ai/models; for anthropic: "claude-opus-5-5"
 effort   = "medium"              # low | medium | high | xhigh | max
 max_cost_per_day_usd        = "5"  # no reviews after this, until the next UTC day
 min_seconds_between_reviews = 120
-# Prices are built in for claude-opus-5-5, claude-sonnet-5-5 and claude-fable-5-2.
-# For another model give all four, in USD per million tokens:
+# OpenRouter reports the cost of each call. For anthropic, prices are built in for
+# claude-opus-5-5, claude-sonnet-5-5 and claude-fable-5-2; for another Claude model give all four,
+# in USD per million tokens:
 # input_usd_per_mtok = "4"
 # output_usd_per_mtok = "20"
 # cache_read_usd_per_mtok = "0.20"

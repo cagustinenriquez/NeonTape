@@ -48,7 +48,7 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"            # later: add ",web" for the web dashboard
 cp plan.example.toml plan.toml     # plan.toml is git-ignored; edit it freely
-ant auth login                     # or: export ANTHROPIC_API_KEY=...  (only needed from M4, the Claude decision maker)
+export OPENROUTER_API_KEY=...      # the default AI (OpenRouter); for Claude instead: ant auth login or ANTHROPIC_API_KEY
 
 # check
 mypy neontape                      # strict; must pass
@@ -75,7 +75,7 @@ python -m neontape run --plan plan.toml --duration 1h   # 15m | 30m | 1h | 6h | 
 ## Calling Claude (DecisionMaker adapter)
 
 - Use the official `anthropic` Python SDK (`AsyncAnthropic`) only; no raw HTTP and no compatibility shims.
-- Default model: `claude-opus-5-5`; model and effort come from `plan.toml`. Don't change the default model without the user's approval.
+- The default decision maker is OpenRouter with `deepseek/deepseek-v4.1-flash` (D27). With `provider = "anthropic"` the default model is `claude-opus-5-5`. Model and effort come from `plan.toml`. Don't change the defaults without the user's approval.
 - Use structured output (`output_config.format`) for the decision JSON. Check `stop_reason` before you read the content; a refusal or invalid output counts as **hold**.
 - Use prompt caching for the stable system prompt, and record `usage` from every response to compute cost.
 
