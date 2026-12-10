@@ -32,11 +32,36 @@ CREATE TABLE IF NOT EXISTS sessions (
 """
 
 
+# Columns added after the first schema; existing databases get them on open.
+MIGRATIONS = {
+    "positions": [("stop_loss", "TEXT"), ("take_profit", "TEXT"), ("trail_pct", "TEXT"),
+                  ("high_water", "TEXT"), ("hold_until_ms", "INTEGER")],
+    "orders": [("stop_loss", "TEXT"), ("take_profit", "TEXT")],
+}
+ORDER_COLUMNS = ("id, symbol, side, type, quantity, limit_price, created_ms, origin, reason, status, closed_ms, "
+                 "stop_loss, take_profit")
+POSITION_COLUMNS = "symbol, base_asset, quantity, cost, opened_ms, stop_loss, take_profit, trail_pct, high_water, " \
+                   "hold_until_ms"
+
+
+def _d(v: object) -> Decimal | None:
+    return None if v is None else Decimal(str(v))
+
+
+def _s(v: Decimal | None) -> str | None:
+    return None if v is None else str(v)
+
+
 class SqliteRepository:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.executescript(SCHEMA)
+        for table, columns in MIGRATIONS.items():
+            have = {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns:
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         self._db.commit()
 
     def close(self) -> None:
@@ -54,11 +79,11 @@ class SqliteRepository:
                           created_ms=int(self._meta("created_ms") or 0))
         account.balances = {a: Decimal(v) for a, v in self._db.execute("SELECT asset, amount FROM balances")}
         account.positions = {
-            r[0]: Position(r[0], r[1], Decimal(r[2]), Decimal(r[3]), int(r[4]))
-            for r in self._db.execute("SELECT symbol, base_asset, quantity, cost, opened_ms FROM positions")}
+            r[0]: Position(r[0], r[1], Decimal(r[2]), Decimal(r[3]), int(r[4]), _d(r[5]), _d(r[6]), _d(r[7]),
+                           _d(r[8]), None if r[9] is None else int(r[9]))
+            for r in self._db.execute(f"SELECT {POSITION_COLUMNS} FROM positions")}
         orders = [self._order(r) for r in self._db.execute(
-            "SELECT id, symbol, side, type, quantity, limit_price, created_ms, origin, reason, status, closed_ms "
-            "FROM orders WHERE status = ?", (OrderStatus.OPEN.value,))]
+            f"SELECT {ORDER_COLUMNS} FROM orders WHERE status = ?", (OrderStatus.OPEN.value,))]
         return account, orders
 
     @staticmethod
@@ -66,7 +91,8 @@ class SqliteRepository:
         return Order(id=str(r[0]), symbol=str(r[1]), side=Side(str(r[2])), type=OrderType(str(r[3])),
                      quantity=Decimal(str(r[4])), limit_price=None if r[5] is None else Decimal(str(r[5])),
                      created_ms=int(str(r[6])), origin=Origin(str(r[7])), reason=str(r[8]), status=OrderStatus(str(r[9])),
-                     closed_ms=None if r[10] is None else int(str(r[10])))
+                     closed_ms=None if r[10] is None else int(str(r[10])),
+                     stop_loss=_d(r[11]), take_profit=_d(r[12]))
 
     def create(self, account: Account) -> None:
         with self._db:
@@ -85,10 +111,10 @@ class SqliteRepository:
         with self._db:
             for o in orders:
                 self._db.execute(
-                    "INSERT OR REPLACE INTO orders VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (o.id, o.symbol, o.side.value, o.type.value, str(o.quantity),
-                     None if o.limit_price is None else str(o.limit_price), o.created_ms, o.origin.value,
-                     o.reason, o.status.value, o.closed_ms))
+                    f"INSERT OR REPLACE INTO orders ({ORDER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (o.id, o.symbol, o.side.value, o.type.value, str(o.quantity), _s(o.limit_price),
+                     o.created_ms, o.origin.value, o.reason, o.status.value, o.closed_ms,
+                     _s(o.stop_loss), _s(o.take_profit)))
             for f, pnl in fills:
                 self._db.execute(
                     "INSERT INTO fills (order_id, symbol, side, price, quantity, fee, fee_asset, time_ms, maker, "
@@ -102,9 +128,28 @@ class SqliteRepository:
         self._db.executemany("INSERT INTO balances VALUES (?, ?)",
                              [(a, str(v)) for a, v in account.balances.items() if v != 0])
         self._db.execute("DELETE FROM positions")
-        self._db.executemany("INSERT INTO positions VALUES (?, ?, ?, ?, ?)",
-                             [(p.symbol, p.base_asset, str(p.quantity), str(p.cost), p.opened_ms)
+        self._db.executemany(f"INSERT INTO positions ({POSITION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             [(p.symbol, p.base_asset, str(p.quantity), str(p.cost), p.opened_ms,
+                               _s(p.stop_loss), _s(p.take_profit), _s(p.trail_pct), _s(p.high_water),
+                               p.hold_until_ms)
                               for p in account.positions.values()])
+
+    def save_account(self, account: Account) -> None:
+        with self._db:
+            self._write_account(account)
+
+    def get_state(self, key: str) -> str | None:
+        return self._meta(f"state.{key}")
+
+    def set_state(self, values: dict[str, str]) -> None:
+        with self._db:
+            self._db.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                                 [(f"state.{k}", v) for k, v in values.items()])
+
+    def order_times_since(self, since_ms: int) -> list[int]:
+        """Creation times of orders placed by the user or the AI (not engine exits)."""
+        return [int(r[0]) for r in self._db.execute(
+            "SELECT created_ms FROM orders WHERE created_ms >= ? AND origin != ?", (since_ms, Origin.SYSTEM.value))]
 
     def save_equity(self, time_ms: int, equity: Decimal) -> None:
         with self._db:

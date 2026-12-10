@@ -13,6 +13,10 @@ class PositionLine:
     price: Decimal | None
     value: Decimal
     unrealized: Decimal
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    trailing: bool = False
+    hold_until_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

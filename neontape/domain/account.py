@@ -18,6 +18,12 @@ class Position:
     quantity: Decimal           # coins held (after fees)
     cost: Decimal               # quote spent on them, fees included
     opened_ms: int
+    # Exit levels, enforced by the engine (DESIGN.md 5.6, 7.2)
+    stop_loss: Decimal | None = None
+    take_profit: Decimal | None = None
+    trail_pct: Decimal | None = None    # trailing exit: distance of the stop below the highest bid
+    high_water: Decimal | None = None   # highest bid since entry (trailing exit)
+    hold_until_ms: int | None = None    # max_hold deadline
 
     @property
     def avg_entry(self) -> Decimal:

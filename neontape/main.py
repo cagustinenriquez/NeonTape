@@ -22,6 +22,7 @@ from neontape.application.app import PaperTradingApp
 from neontape.application.market_data import MarketDataService
 from neontape.application.market_state import MarketState
 from neontape.application.report import format_report
+from neontape.application.risk import RiskManager
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
@@ -134,6 +135,11 @@ async def _report_status(state: MarketState, market: MarketDataService, app: Pap
         result = app.report()
         log.info("equity %.2f %s (%+.2f %% this session), cash %.2f, %d position(s) | feed %s, %d coins",
                  equity, app.quote_asset, result.result_pct, cash, len(positions), feed, len(state.symbols))
+        r = app.risk_status()
+        log.info("risk: drawdown %.2f %% from peak %.2f, today %+.2f %%, %d/%d orders this hour%s%s",
+                 r.drawdown_pct, r.peak, r.day_pct, r.orders_last_hour, r.max_orders_per_hour,
+                 " | DAILY LIMIT HIT" if r.daily_limit_hit else "",
+                 f" | KILL SWITCH ({r.kill_reason})" if r.kill_switch else "")
         for s in state.symbols:
             q, t, rules = state.quote(s), state.last_trade(s), market.symbol_rules.get(s)
             tick = rules.tick_size if rules else Decimal(0)
@@ -234,8 +240,9 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         fees = FeeModel(plan.fees.rate, plan.fees.slippage_bps)
         broker = PaperBroker(fees, state.quote, lambda s: service.symbol_rules.get(s), clock)
         broker.restore(open_orders)
+        risk = RiskManager(plan.risk, repo, clock)
         trading = TradingService(account, open_orders, broker, repo, state, lambda s: service.symbol_rules.get(s),
-                                 fees, clock)
+                                 fees, clock, risk, plan.strategy)
         service.listeners.append(trading.on_market_event)
         app = PaperTradingApp(plan, trading, repo, clock)
 

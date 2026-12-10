@@ -2,16 +2,26 @@
 
 It sizes orders, applies the exchange filters, checks that the money or coins
 are available, sends the order to the broker, applies fills to the account
-and stores everything. M3 adds the risk check in front of it.
+and stores everything. Orders from the user or the AI pass the risk check
+first (DESIGN.md 7); exits placed by the engine itself (stop-loss,
+take-profit, max_hold, kill switch, end of run) don't.
 """
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 
 from neontape.application.market_state import MarketState
-from neontape.domain.account import Account
+from neontape.application.risk import RiskManager
+from neontape.domain.account import Account, Position
 from neontape.domain.market import MarketEvent, Quote, SymbolRules
+from neontape.domain.plan import ExitMethod, StrategySettings
+from neontape.domain.risk import (
+    BuyContext, Level, apply_levels, buy_violations, exit_reason, level_violations, sell_violations,
+    update_trailing,
+)
 from neontape.domain.trading import (
     FeeModel, Fill, Order, OrderRejected, OrderStatus, OrderType, Origin, Side, check_filters, floor_to_step,
     round_limit_price,
@@ -31,7 +41,8 @@ class SessionStats:
 
 class TradingService:
     def __init__(self, account: Account, open_orders: list[Order], broker: Broker, repo: Repository,
-                 state: MarketState, rules: Callable[[str], SymbolRules | None], fees: FeeModel, clock: Clock):
+                 state: MarketState, rules: Callable[[str], SymbolRules | None], fees: FeeModel, clock: Clock,
+                 risk: RiskManager, strategy: StrategySettings):
         self.account = account
         self._orders = {o.id: o for o in open_orders if o.status == OrderStatus.OPEN}
         self._broker = broker
@@ -40,8 +51,17 @@ class TradingService:
         self._rules = rules
         self.fees = fees
         self._clock = clock
+        self.risk = risk
+        self.strategy = strategy
         self.stats = SessionStats()
         self.on_fill: list[Callable[[Fill, Decimal], None]] = []
+        self._levels_moved = False          # a trailing stop moved: save the account soon
+        self._exiting: set[str] = set()     # symbols with an engine exit in progress
+        self._stuck: dict[str, str] = {}    # symbol -> exit that failed; not retried until something changes
+        self._tasks: set[asyncio.Task[None]] = set()
+        for p in account.positions.values():   # positions opened before M3 get a max_hold deadline
+            if p.hold_until_ms is None:
+                p.hold_until_ms = p.opened_ms + _ms(strategy.max_hold)
 
     # --- reading ----------------------------------------------------------
     def open_orders(self) -> list[Order]:
@@ -81,7 +101,9 @@ class TradingService:
 
     # --- placing orders ---------------------------------------------------
     async def buy(self, symbol: str, *, quote_amount: Decimal | None = None, quantity: Decimal | None = None,
-                  limit_price: Decimal | None = None, origin: Origin = Origin.MANUAL, reason: str = "") -> Order:
+                  limit_price: Decimal | None = None, stop_loss: Level | None = None, take_profit: Level | None = None,
+                  origin: Origin = Origin.MANUAL, reason: str = "") -> Order:
+        """Percentage levels are measured from the expected fill price."""
         rules = self._rules_for(symbol)
         limit, price = self._prices(symbol, Side.BUY, limit_price, rules)
         if quantity is None:
@@ -95,7 +117,21 @@ class TradingService:
         if cost > available:
             raise OrderRejected(f"not enough {self.account.quote_asset}: needs {cost:.2f}, "
                                 f"{max(available, Decimal(0)):.2f} available")
-        return await self._place(symbol, Side.BUY, qty, limit, origin, reason)
+        stop = _on_tick(stop_loss.below(price), rules) if stop_loss is not None else None
+        tp = _on_tick(take_profit.above(price), rules) if take_profit is not None else None
+        if origin != Origin.SYSTEM:
+            quote = self._state.quote(symbol)
+            if quote is None:
+                raise OrderRejected(f"no quote yet for {symbol}: the risk check needs the spread")
+            pos = self.account.positions.get(symbol)
+            ctx = BuyContext(
+                equity=self.equity(), cash_available=available, notional=cost, entry=price,
+                position_value=self.fees.liquidation_value(pos.quantity, quote.bid) if pos else Decimal(0),
+                stop_loss=stop, take_profit=tp, round_trip_pct=self.fees.round_trip_pct(quote),
+                orders_last_hour=self.risk.orders_last_hour(), kill_switch=self.risk.kill_switch,
+                daily_limit_hit=self.risk.daily_limit_hit)
+            self._check(f"buy {symbol}", origin, buy_violations(self.risk.settings, ctx))
+        return await self._place(symbol, Side.BUY, qty, limit, origin, reason, stop, tp)
 
     async def sell(self, symbol: str, *, quantity: Decimal | None = None, fraction: Decimal | None = None,
                    limit_price: Decimal | None = None, origin: Origin = Origin.MANUAL, reason: str = "") -> Order:
@@ -114,7 +150,17 @@ class TradingService:
             raise OrderRejected(f"not enough {rules.base_asset}: {available.normalize()} available")
         limit, price = self._prices(symbol, Side.SELL, limit_price, rules)
         check_filters(rules, qty, price)
+        if origin != Origin.SYSTEM:
+            pos = self.account.positions.get(symbol)
+            age = timedelta(milliseconds=self._clock.now_ms() - pos.opened_ms) if pos else None
+            self._check(f"sell {symbol}", origin,
+                        sell_violations(self.risk.settings, self.strategy, age, self.risk.orders_last_hour()))
         return await self._place(symbol, Side.SELL, qty, limit, origin, reason)
+
+    def _check(self, what: str, origin: Origin, violations: list[str]) -> None:
+        if violations:
+            log.info("RISK rejected %s (%s): %s", what, origin.value, "; ".join(violations))
+            raise OrderRejected("risk check: " + "; ".join(violations))
 
     def _prices(self, symbol: str, side: Side, limit_price: Decimal | None,
                 rules: SymbolRules) -> tuple[Decimal | None, Decimal]:
@@ -154,11 +200,63 @@ class TradingService:
         """Sell every position at market (end of run, target reached, kill switch)."""
         done = []
         for symbol in list(self.account.positions):
-            try:
-                done.append(await self.sell(symbol, fraction=Decimal(1), origin=Origin.SYSTEM, reason=reason))
-            except OrderRejected as e:
-                log.warning("could not sell %s: %s", symbol, e)
+            order = await self.exit_position(symbol, reason)
+            if order is not None:
+                done.append(order)
         return done
+
+    async def exit_position(self, symbol: str, reason: str) -> Order | None:
+        """Engine exit: cancel the coin's open sell orders, then sell all of it at
+        market. Not subject to the risk check. A failure is logged once and not
+        retried until the position or its levels change."""
+        if symbol in self._exiting or symbol not in self.account.positions:
+            return None
+        self._exiting.add(symbol)
+        try:
+            for o in [o for o in self._orders.values() if o.symbol == symbol and o.side == Side.SELL]:
+                await self.cancel(o.id)
+            order = await self.sell(symbol, fraction=Decimal(1), origin=Origin.SYSTEM, reason=reason)
+            log.info("EXIT %s: %s", symbol, reason)
+            return order
+        except OrderRejected as e:
+            if self._stuck.get(symbol) != reason:
+                log.warning("could not sell %s (%s): %s", symbol, reason, e)
+            self._stuck[symbol] = reason
+            return None
+        finally:
+            self._exiting.discard(symbol)
+
+    def overdue(self) -> list[str]:
+        """Positions past their max_hold deadline (DESIGN.md 7.2)."""
+        now = self._clock.now_ms()
+        return [s for s, p in self.account.positions.items()
+                if p.hold_until_ms is not None and p.hold_until_ms <= now and s not in self._stuck]
+
+    def set_levels(self, symbol: str, stop_loss: Level | None, take_profit: Level | None) -> Position:
+        """Move a position's stop-loss and/or take-profit. Percentages are measured
+        from the current bid; the risk rules apply as for a new buy."""
+        pos = self.account.positions.get(symbol)
+        if pos is None:
+            raise OrderRejected(f"no open position in {symbol}")
+        rules, quote = self._rules_for(symbol), self._state.quote(symbol)
+        if quote is None:
+            raise OrderRejected(f"no quote yet for {symbol}")
+        bid = quote.bid
+        stop = _on_tick(stop_loss.below(bid), rules) if stop_loss is not None else pos.stop_loss
+        tp = _on_tick(take_profit.above(bid), rules) if take_profit is not None else pos.take_profit
+        exit_method = self.strategy.exit
+        self._check(f"levels {symbol}", Origin.MANUAL, level_violations(
+            self.risk.settings, bid, stop, tp, self.fees.round_trip_pct(quote),
+            need_take_profit=exit_method != ExitMethod.AI_DECIDES))
+        apply_levels(pos, exit_method, bid, stop, tp)
+        self._stuck.pop(symbol, None)
+        self._repo.save_account(self.account)
+        return pos
+
+    def save_if_levels_moved(self) -> None:
+        if self._levels_moved:
+            self._levels_moved = False
+            self._repo.save_account(self.account)
 
     # --- fills ------------------------------------------------------------
     def on_market_event(self, event: MarketEvent) -> None:
@@ -166,13 +264,41 @@ class TradingService:
         if fills:
             orders = [self._orders.pop(f.order_id) for f in fills if f.order_id in self._orders]
             self._apply(orders, fills)
+        if isinstance(event, Quote):
+            self._check_exits(event)
+
+    def _check_exits(self, quote: Quote) -> None:
+        """The fast loop of DESIGN.md 5.6: trailing stops, stop-loss, take-profit."""
+        pos = self.account.positions.get(quote.symbol)
+        if pos is None or quote.symbol in self._exiting:
+            return
+        if update_trailing(pos, quote.bid):
+            rules = self._rules(quote.symbol)
+            if rules is not None and pos.stop_loss is not None:
+                pos.stop_loss = _on_tick(pos.stop_loss, rules)
+            self._levels_moved = True
+        reason = exit_reason(pos, quote.bid)
+        if reason is not None and self._stuck.get(quote.symbol) != reason:
+            task = asyncio.get_running_loop().create_task(self._exit_task(quote.symbol, reason))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    async def _exit_task(self, symbol: str, reason: str) -> None:
+        try:
+            await self.exit_position(symbol, reason)
+        except Exception:
+            log.exception("exit of %s failed", symbol)
 
     async def _place(self, symbol: str, side: Side, qty: Decimal, limit_price: Decimal | None,
-                     origin: Origin, reason: str) -> Order:
+                     origin: Origin, reason: str, stop_loss: Decimal | None = None,
+                     take_profit: Decimal | None = None) -> Order:
         order = Order(self._repo.next_order_id(), symbol, side,
                       OrderType.LIMIT if limit_price is not None else OrderType.MARKET,
-                      qty, limit_price, self._clock.now_ms(), origin, reason)
+                      qty, limit_price, self._clock.now_ms(), origin, reason,
+                      stop_loss=stop_loss, take_profit=take_profit)
         fills = await self._broker.submit(order)
+        if origin != Origin.SYSTEM:
+            self.risk.note_order()
         if order.status == OrderStatus.OPEN:
             self._orders[order.id] = order
         self._apply([order], fills)
@@ -180,9 +306,18 @@ class TradingService:
 
     def _apply(self, orders: list[Order], fills: list[Fill]) -> None:
         recorded = []
+        by_id = {o.id: o for o in orders}
         for f in fills:
             rules = self._rules_for(f.symbol)
             pnl = self.account.apply_fill(f, rules)
+            self._stuck.pop(f.symbol, None)
+            pos = self.account.positions.get(f.symbol)
+            order = by_id.get(f.order_id)
+            if f.side == Side.BUY and pos is not None:
+                if order is not None and (order.stop_loss is not None or order.take_profit is not None):
+                    apply_levels(pos, self.strategy.exit, f.price, order.stop_loss, order.take_profit)
+                if pos.hold_until_ms is None:
+                    pos.hold_until_ms = pos.opened_ms + _ms(self.strategy.max_hold)
             fee_in_quote = f.fee * f.price if f.fee_asset == rules.base_asset else f.fee
             self.stats.fills += 1
             self.stats.fees_paid += fee_in_quote
@@ -211,3 +346,13 @@ class TradingService:
             if r is not None:
                 out[o.symbol] = r.base_asset
         return out
+
+
+def _ms(t: timedelta) -> int:
+    return int(t.total_seconds() * 1000)
+
+
+def _on_tick(price: Decimal, rules: SymbolRules) -> Decimal:
+    """Exit levels go onto the tick grid toward the entry side: a stop rounds up
+    (never further than asked), a take-profit rounds up too (never below it)."""
+    return round_limit_price(price, rules.tick_size, Side.SELL)

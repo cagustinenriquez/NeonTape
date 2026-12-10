@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from neontape.domain.report import PositionLine, SessionReport
+from neontape.domain.risk import Level, RiskStatus
 from neontape.domain.trading import Order
 
 
@@ -11,7 +12,11 @@ class TradingApp(Protocol):
     @property
     def quote_asset(self) -> str: ...
 
-    async def buy(self, symbol: str, quote_amount: Decimal, limit_price: Decimal | None = None) -> Order: ...
+    async def buy(self, symbol: str, quote_amount: Decimal, limit_price: Decimal | None = None,
+                  stop_loss: Level | None = None, take_profit: Level | None = None) -> Order:
+        """Levels left out default to the style's maximum stop-loss and the low end
+        of its take-profit guidance (DESIGN.md 7.1)."""
+        ...
 
     async def sell(self, symbol: str, *, quantity: Decimal | None = None, fraction: Decimal | None = None,
                    limit_price: Decimal | None = None) -> Order: ...
@@ -28,6 +33,16 @@ class TradingApp(Protocol):
 
     def report(self) -> SessionReport:
         """The session report so far."""
+        ...
+
+    def set_levels(self, symbol: str, stop_loss: Level | None, take_profit: Level | None) -> PositionLine:
+        """Move a position's exit levels (percentages from the current bid)."""
+        ...
+
+    def risk_status(self) -> RiskStatus: ...
+
+    def resume(self) -> None:
+        """Clear the kill switch."""
         ...
 
     def stop(self, reason: str) -> None: ...

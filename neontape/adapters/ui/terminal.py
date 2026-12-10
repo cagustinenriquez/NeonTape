@@ -1,4 +1,4 @@
-"""Terminal commands: manual trading while a run is going (M2).
+"""Terminal commands: manual trading while a run is going (M2, M3).
 
 Reads lines from stdin without blocking the event loop and drives the
 TradingApp port. The full terminal dashboard comes in M5.
@@ -8,18 +8,27 @@ import logging
 import sys
 from decimal import Decimal, InvalidOperation
 
+from datetime import datetime
+
 from neontape.application.report import format_report
+from neontape.domain.risk import Level
 from neontape.domain.trading import Order, OrderRejected, OrderType
 from neontape.ports.inbound import TradingApp
 
 log = logging.getLogger(__name__)
 
 HELP = """Commands (COIN can be BTC or BTCUSDT; amounts in USD):
-  buy COIN USD [@ PRICE]          buy for USD at market, or a limit order at PRICE     e.g. buy BTC 100
+  buy COIN USD [@ PRICE] [sl L] [tp L]
+                                  buy for USD at market, or a limit order at PRICE     e.g. buy BTC 100 sl 3% tp 8%
+                                  L is a price or a % from the entry; without sl/tp the style's
+                                  maximum stop-loss and lowest take-profit are used
   sell COIN all|N%|QTY [@ PRICE]  sell all, a share, or a coin quantity                 e.g. sell ETH 50%
+  levels COIN [sl L] [tp L]       move a position's stop-loss / take-profit (% from the current bid)
   cancel ID|all                   cancel an open limit order
   orders                          list open orders
-  portfolio  (or p)               cash, equity and positions
+  portfolio  (or p)               cash, equity, positions and their exit levels
+  risk                            drawdown, daily result, order rate, kill switch
+  resume                          clear the kill switch
   report                          the session report so far
   stop                            end the run (same as Ctrl+C)
   help"""
@@ -35,9 +44,38 @@ def _decimal(text: str, what: str) -> Decimal:
     return d
 
 
+def _level(text: str, what: str) -> Level:
+    if text.endswith("%"):
+        return Level(_decimal(text[:-1], what), True)
+    return Level(_decimal(text, what), False)
+
+
+def _split_levels(args: list[str]) -> tuple[list[str], Level | None, Level | None]:
+    """Take `sl X` and `tp Y` out of the arguments."""
+    rest, found = [], {}
+    i = 0
+    while i < len(args):
+        key = args[i].lower()
+        if key in ("sl", "tp"):
+            if i + 1 >= len(args):
+                raise OrderRejected(f"give a price or a percentage after {key}")
+            found[key] = _level(args[i + 1], "stop-loss" if key == "sl" else "take-profit")
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    return rest, found.get("sl"), found.get("tp")
+
+
+def _num(d: Decimal | None) -> str:
+    return f"{d.normalize():,f}" if d is not None else "-"
+
+
 def format_order(o: Order) -> str:
     price = f" @ {o.limit_price.normalize():f}" if o.type == OrderType.LIMIT and o.limit_price else ""
-    return (f"{o.id}  {o.side.value} {o.quantity.normalize():f} {o.symbol} {o.type.value}{price}"
+    levels = (f"  sl {_num(o.stop_loss)} tp {_num(o.take_profit)}"
+              if o.stop_loss is not None or o.take_profit is not None else "")
+    return (f"{o.id}  {o.side.value} {o.quantity.normalize():f} {o.symbol} {o.type.value}{price}{levels}"
             f"  [{o.status.value}]")
 
 
@@ -98,11 +136,33 @@ class TerminalCommands:
         if cmd == "help":
             return HELP
         if cmd == "buy":
+            args, sl, tp = _split_levels(args)
             args, limit = self._split_price(args)
             if len(args) != 2:
-                return "usage: buy COIN USD [@ PRICE]"
-            o = await self._app.buy(self._symbol(args[0]), _decimal(args[1], "USD amount"), limit)
+                return "usage: buy COIN USD [@ PRICE] [sl L] [tp L]"
+            o = await self._app.buy(self._symbol(args[0]), _decimal(args[1], "USD amount"), limit, sl, tp)
             return format_order(o)
+        if cmd == "levels":
+            args, sl, tp = _split_levels(args)
+            if len(args) != 1 or (sl is None and tp is None):
+                return "usage: levels COIN [sl L] [tp L]"
+            p = self._app.set_levels(self._symbol(args[0]), sl, tp)
+            return f"{p.symbol}: stop {_num(p.stop_loss)}{' (trailing)' if p.trailing else ''}, " \
+                   f"take-profit {_num(p.take_profit)}"
+        if cmd == "risk":
+            r = self._app.risk_status()
+            lines = [f"equity {r.equity:,.2f}, peak {r.peak:,.2f}, drawdown {r.drawdown_pct:.2f} %",
+                     f"today {r.day_pct:+.2f} % (day started at {r.day_start:,.2f})"
+                     + ("  DAILY LOSS LIMIT HIT: no buys until tomorrow (UTC)" if r.daily_limit_hit else ""),
+                     f"orders in the last hour: {r.orders_last_hour}/{r.max_orders_per_hour}",
+                     f"kill switch: ACTIVE ({r.kill_reason}); type 'resume' to clear" if r.kill_switch
+                     else "kill switch: off"]
+            return "\n".join(lines)
+        if cmd == "resume":
+            if not self._app.risk_status().kill_switch:
+                return "the kill switch is not active"
+            self._app.resume()
+            return "kill switch cleared; drawdown is measured from the current equity"
         if cmd == "sell":
             args, limit = self._split_price(args)
             if len(args) != 2:
@@ -145,6 +205,10 @@ class TerminalCommands:
             price = f"{p.price.normalize():,f}" if p.price is not None else "-"
             lines.append(f"  {p.symbol:<10} {p.quantity.normalize():>14,f}  entry {p.avg_entry:,.4f}  now {price}"
                          f"  value {p.value:,.2f}  {p.unrealized:+,.2f} ({pct:+.2f} %)")
+            until = (datetime.fromtimestamp(p.hold_until_ms / 1000).strftime("%Y-%m-%d %H:%M")
+                     if p.hold_until_ms is not None else "-")
+            lines.append(f"  {'':<10} stop {_num(p.stop_loss)}{' (trailing)' if p.trailing else ''}"
+                         f"  take-profit {_num(p.take_profit)}  max_hold until {until}")
         orders = self._app.open_orders()
         if orders:
             lines.append("open orders:")

@@ -45,6 +45,8 @@ class Order:
     reason: str = ""
     status: OrderStatus = OrderStatus.OPEN
     closed_ms: int | None = None
+    stop_loss: Decimal | None = None     # buys: exit levels for the position once filled
+    take_profit: Decimal | None = None
 
     def reserved(self) -> tuple[str, Decimal]:
         """What an open limit order holds back: ('quote', amount) or ('base', amount)."""
