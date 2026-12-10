@@ -65,6 +65,21 @@ KNOWN_PRICES: dict[str, tuple[str, str, str, str]] = {
     "claude-sonnet-5-5": ("2", "10", "0.10", "2.5"),
     "claude-fable-5-2": ("8", "40", "0.20", "10"),
 }
+# The default decision maker (D27): OpenRouter with a low-cost model. Each provider
+# has its own default model, used when [ai] model is left out or --ai switches provider.
+DEFAULT_PROVIDER = AIProvider.OPENROUTER
+DEFAULT_MODELS = {AIProvider.OPENROUTER: "deepseek/deepseek-v4.1-flash", AIProvider.ANTHROPIC: "claude-opus-5-5"}
+
+
+def model_fits(provider: AIProvider, model: str) -> bool:
+    """OpenRouter IDs look like vendor/model; Anthropic model names have no slash."""
+    if provider == AIProvider.OPENROUTER:
+        return "/" in model
+    if provider == AIProvider.ANTHROPIC:
+        return "/" not in model
+    return True
+
+
 PRICE_KEYS = ("input_usd_per_mtok", "output_usd_per_mtok", "cache_read_usd_per_mtok", "cache_write_usd_per_mtok")
 
 
@@ -360,7 +375,8 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     s.done()
 
     s = r.section("ai")
-    model = s.get("model", "claude-opus-5-5", _str)
+    provider = s.get("provider", DEFAULT_PROVIDER.value, _enum(AIProvider))
+    model = s.get("model", DEFAULT_MODELS.get(provider, ""), _str)
     given = [s.get(k, None, lambda v: None if v is None else _decimal(v), lambda d: d is None or d >= 0, "0 or more")
              for k in PRICE_KEYS]
     price = None
@@ -371,7 +387,7 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     elif model in KNOWN_PRICES:
         price = ModelPrice(*(Decimal(x) for x in KNOWN_PRICES[model]))
     ai = AIModelSettings(
-        provider=s.get("provider", "anthropic", _enum(AIProvider)),
+        provider=provider,
         model=model,
         effort=s.get("effort", "medium", _enum(Effort)),
         price=price,

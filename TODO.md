@@ -10,8 +10,8 @@ What's left after the MVP path (M2 → M3 → M4 → M5). [DESIGN.md](DESIGN.md)
 
 ## Other models via OpenRouter (built, D26)
 
-- [ ] Run a real model through OpenRouter: needs an OpenRouter key in `OPENROUTER_API_KEY` and costs money (ask first):
-  `neontape run --plan plan.example.toml --ai openrouter --model <id> --duration 15m --db data/or-test.db`
+- [ ] Run the default model (`deepseek/deepseek-v4.1-flash`, D27) for real: needs `OPENROUTER_API_KEY` and costs money (ask first; about 0.002 USD per review, estimated):
+  `neontape run --duration 15m --db data/or-test.db`
   Checked so far: offline with recorded data, and live with a fake key (model list read, 401 counted as hold).
 
 ## Left out of the MVP (DESIGN.md 13.1)
