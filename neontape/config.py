@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, TypeVar
 
+from neontape.domain.decision import ModelPrice
 from neontape.domain.plan import (
     AccountSettings,
     AIBudget,
@@ -51,7 +52,19 @@ _SPAN_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelt
 
 
 class AIProvider(StrEnum):
-    ANTHROPIC = "anthropic"
+    ANTHROPIC = "anthropic"     # Claude (costs money per review)
+    RULE_BASED = "rule_based"   # simple built-in rules, free: tests the pipeline
+    NONE = "none"               # no AI: manual trading only
+
+
+# USD per million tokens: input, output, cache read, cache write (5-minute TTL,
+# 1.25 x input). Other models need the four *_usd_per_mtok keys in [ai].
+KNOWN_PRICES: dict[str, tuple[str, str, str, str]] = {
+    "claude-opus-5-5": ("4", "20", "0.20", "5"),
+    "claude-sonnet-5-5": ("2", "10", "0.10", "2.5"),
+    "claude-fable-5-2": ("8", "40", "0.20", "10"),
+}
+PRICE_KEYS = ("input_usd_per_mtok", "output_usd_per_mtok", "cache_read_usd_per_mtok", "cache_write_usd_per_mtok")
 
 
 class Effort(StrEnum):
@@ -68,6 +81,7 @@ class AIModelSettings:
     provider: AIProvider
     model: str
     effort: Effort
+    price: ModelPrice | None        # None: unknown model without prices in [ai]
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,10 +359,21 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
     s.done()
 
     s = r.section("ai")
+    model = s.get("model", "claude-opus-5-5", _str)
+    given = [s.get(k, None, lambda v: None if v is None else _decimal(v), lambda d: d is None or d >= 0, "0 or more")
+             for k in PRICE_KEYS]
+    price = None
+    if all(v is not None for v in given):
+        price = ModelPrice(*(v for v in given if v is not None))
+    elif any(v is not None for v in given):
+        r.problems.append("ai: give all four of " + ", ".join(PRICE_KEYS) + " or none")
+    elif model in KNOWN_PRICES:
+        price = ModelPrice(*(Decimal(x) for x in KNOWN_PRICES[model]))
     ai = AIModelSettings(
         provider=s.get("provider", "anthropic", _enum(AIProvider)),
-        model=s.get("model", "claude-opus-5-5", _str),
+        model=model,
         effort=s.get("effort", "medium", _enum(Effort)),
+        price=price,
     )
     ai_budget = AIBudget(
         max_cost_per_day_usd=s.get("max_cost_per_day_usd", "5", _decimal, lambda d: d >= 0, "0 or more"),
@@ -426,6 +451,9 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
         r.problems.append('goal.target_pct: required when benchmark = "target"')
     if goal.benchmark != Benchmark.TARGET and goal.target_pct is not None:
         r.problems.append('goal.target_pct: only used when benchmark = "target"')
+    if ai.provider == AIProvider.ANTHROPIC and ai.price is None and not r.problems:
+        r.problems.append(f"ai: no known prices for model {ai.model!r}; add " + ", ".join(PRICE_KEYS)
+                          + " (USD per million tokens) so the AI cost can be tracked")
     if risk.max_trade_pct > risk.max_position_pct:
         r.problems.append("risk.max_trade_pct must not be larger than risk.max_position_pct")
 

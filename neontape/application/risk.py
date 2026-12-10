@@ -81,7 +81,8 @@ class RiskManager:
         self._repo.set_state({"kill_switch": "0", "kill_reason": "", "peak_equity": str(equity)})
 
     def status(self, equity: Decimal) -> RiskStatus:
-        dd = (self._peak - equity) / self._peak * 100 if self._peak else Decimal(0)
+        peak = max(self._peak, equity)      # before the first update() the peak is unknown
+        dd = (peak - equity) / peak * 100 if peak else Decimal(0)
         day = (equity / self._day_start - 1) * 100 if self._day_start else Decimal(0)
-        return RiskStatus(equity, self._peak, dd, self._day_start, day, self.kill_switch, self.kill_reason,
+        return RiskStatus(equity, peak, dd, self._day_start, day, self.kill_switch, self.kill_reason,
                           self.daily_limit_hit, self.orders_last_hour(), self.settings.max_orders_per_hour)

@@ -63,9 +63,9 @@ def parse_stream_message(raw: str | bytes, received_ms: int) -> MarketEvent | No
     return None
 
 
-def parse_kline_row(symbol: str, row: list[Any], now_ms: int) -> Candle:
+def parse_kline_row(symbol: str, row: list[Any], now_ms: int, interval: str = "1m") -> Candle:
     close_time = int(row[6])
-    return Candle(symbol=symbol, interval="1m", open_time_ms=int(row[0]), close_time_ms=close_time,
+    return Candle(symbol=symbol, interval=interval, open_time_ms=int(row[0]), close_time_ms=close_time,
                   open=Decimal(row[1]), high=Decimal(row[2]), low=Decimal(row[3]),
                   close=Decimal(row[4]), volume=Decimal(row[5]), closed=close_time < now_ms)
 
@@ -173,10 +173,10 @@ class BinanceMarketFeed:
         self._rest = rest
         self._max_delay = max_retry_delay
 
-    async def recent_candles(self, symbol: str, limit: int) -> list[Candle]:
-        rows = await self._rest.get("/api/v3/klines", {"symbol": symbol, "interval": "1m", "limit": limit})
+    async def recent_candles(self, symbol: str, limit: int, interval: str = "1m") -> list[Candle]:
+        rows = await self._rest.get("/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": limit})
         now = _now_ms()
-        return [parse_kline_row(symbol, row, now) for row in rows]
+        return [parse_kline_row(symbol, row, now, interval) for row in rows]
 
     async def stream(self, symbols: Sequence[str], sink: MarketEventSink) -> None:
         streams = "/".join(f"{s.lower()}@{kind}" for s in symbols for kind in ("trade", "bookTicker", "kline_1m"))

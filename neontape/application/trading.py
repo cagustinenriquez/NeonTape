@@ -55,6 +55,7 @@ class TradingService:
         self.strategy = strategy
         self.stats = SessionStats()
         self.on_fill: list[Callable[[Fill, Decimal], None]] = []
+        self.on_exit: list[Callable[[str, str], None]] = []    # (symbol, reason) after an engine exit sold
         self._levels_moved = False          # a trailing stop moved: save the account soon
         self._exiting: set[str] = set()     # symbols with an engine exit in progress
         self._stuck: dict[str, str] = {}    # symbol -> exit that failed; not retried until something changes
@@ -72,6 +73,16 @@ class TradingService:
 
     def quote(self, symbol: str) -> Quote | None:
         return self._state.quote(symbol)
+
+    def rules(self, symbol: str) -> SymbolRules | None:
+        return self._rules(symbol)
+
+    def last_price(self, symbol: str) -> Decimal | None:
+        t = self._state.last_trade(symbol)
+        return t.price if t is not None else None
+
+    def cash_available(self) -> Decimal:
+        return self.account.available(self.account.quote_asset, self._orders.values(), self._base_of())
 
     def price(self, symbol: str) -> Decimal | None:
         """Best available sell price: bid, else last trade, else last candle close."""
@@ -217,6 +228,8 @@ class TradingService:
                 await self.cancel(o.id)
             order = await self.sell(symbol, fraction=Decimal(1), origin=Origin.SYSTEM, reason=reason)
             log.info("EXIT %s: %s", symbol, reason)
+            for cb in self.on_exit:
+                cb(symbol, reason)
             return order
         except OrderRejected as e:
             if self._stuck.get(symbol) != reason:
@@ -232,7 +245,17 @@ class TradingService:
         return [s for s, p in self.account.positions.items()
                 if p.hold_until_ms is not None and p.hold_until_ms <= now and s not in self._stuck]
 
-    def set_levels(self, symbol: str, stop_loss: Level | None, take_profit: Level | None) -> Position:
+    def extend_hold(self, symbol: str, by: timedelta) -> int:
+        """Keep a position past max_hold (DESIGN.md 7.2); returns the new deadline."""
+        pos = self.account.positions.get(symbol)
+        if pos is None:
+            raise OrderRejected(f"no open position in {symbol}")
+        pos.hold_until_ms = max(pos.hold_until_ms or 0, self._clock.now_ms()) + _ms(by)
+        self._repo.save_account(self.account)
+        return pos.hold_until_ms
+
+    def set_levels(self, symbol: str, stop_loss: Level | None, take_profit: Level | None,
+                   origin: Origin = Origin.MANUAL) -> Position:
         """Move a position's stop-loss and/or take-profit. Percentages are measured
         from the current bid; the risk rules apply as for a new buy."""
         pos = self.account.positions.get(symbol)
@@ -245,7 +268,7 @@ class TradingService:
         stop = _on_tick(stop_loss.below(bid), rules) if stop_loss is not None else pos.stop_loss
         tp = _on_tick(take_profit.above(bid), rules) if take_profit is not None else pos.take_profit
         exit_method = self.strategy.exit
-        self._check(f"levels {symbol}", Origin.MANUAL, level_violations(
+        self._check(f"levels {symbol}", origin, level_violations(
             self.risk.settings, bid, stop, tp, self.fees.round_trip_pct(quote),
             need_take_profit=exit_method != ExitMethod.AI_DECIDES))
         apply_levels(pos, exit_method, bid, stop, tp)

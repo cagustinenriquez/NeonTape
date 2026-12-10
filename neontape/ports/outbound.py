@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Protocol
 
 from neontape.domain.account import Account
+from neontape.domain.decision import DecisionRecord, DecisionResult, Snapshot
 from neontape.domain.market import Candle, MarketEvent, SymbolRules
 from neontape.domain.trading import Fill, Order
 
@@ -18,9 +19,9 @@ class MarketDataFeed(Protocol):
         change as a FeedStatus event. Returning or raising means the feed is dead."""
         ...
 
-    async def recent_candles(self, symbol: str, limit: int) -> list[Candle]:
-        """The last `limit` 1m candles, oldest first; the newest may still be open.
-        Raises MarketError if they can't be fetched."""
+    async def recent_candles(self, symbol: str, limit: int, interval: str = "1m") -> list[Candle]:
+        """The last `limit` candles of `interval` (e.g. "1m", "1h"), oldest first;
+        the newest may still be open. Raises MarketError if they can't be fetched."""
         ...
 
 
@@ -101,8 +102,25 @@ class Repository(Protocol):
         """Creation times of non-system orders since `since_ms` (order-rate limit)."""
         ...
 
+    def save_decision(self, record: DecisionRecord) -> None: ...
+
+    def recent_decisions(self, n: int) -> list[DecisionRecord]:
+        """The last `n` decisions, oldest first (the AI's memory, DESIGN.md 5.2)."""
+        ...
+
     def save_equity(self, time_ms: int, equity: Decimal) -> None: ...
 
     def start_session(self, time_ms: int, start_equity: Decimal, summary: str) -> int: ...
 
     def end_session(self, session_id: int, time_ms: int, end_equity: Decimal, report: str) -> None: ...
+
+
+class DecisionMaker(Protocol):
+    """Decides what to do given a snapshot (DESIGN.md 5.3). Adapters: claude,
+    rule_based. Must not raise for model problems: a failed or refused call
+    returns a DecisionResult with `decision = None` and the error."""
+
+    @property
+    def name(self) -> str: ...
+
+    async def decide(self, snapshot: Snapshot) -> DecisionResult: ...

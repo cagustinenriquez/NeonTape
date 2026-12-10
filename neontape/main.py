@@ -19,22 +19,24 @@ from decimal import Decimal
 from pathlib import Path
 
 from neontape.application.app import PaperTradingApp
+from neontape.application.decisions import DecisionCycle
 from neontape.application.market_data import MarketDataService
 from neontape.application.market_state import MarketState
 from neontape.application.report import format_report
 from neontape.application.risk import RiskManager
+from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
-    AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
+    AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
 from neontape.domain.market import MarketError
-from neontape.domain.plan import UniverseSource
+from neontape.domain.plan import ApprovalMode, UniverseSource
 from neontape.domain.trading import FeeModel
 from neontape.domain.universe import Universe
 from neontape.domain.trading import Order
-from neontape.ports.outbound import CoinListProvider, Repository
+from neontape.ports.outbound import CoinListProvider, DecisionMaker, Repository
 
 log = logging.getLogger("neontape")
 STATUS_EVERY_SECONDS = 60
@@ -70,6 +72,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="15m, 30m, 1h, 6h, 8h, 7d (any Nm/Nh/Nd) or until-stopped (overrides [run] duration)")
     run.add_argument("--ui", type=_ui_arg, default=None, metavar="UI",
                      help="terminal, web, terminal,web or none (overrides [ui])")
+    run.add_argument("--ai", choices=[p.value for p in AIProvider], default=None,
+                     help="decision maker: anthropic (Claude, paid), rule_based (free, for testing) or none "
+                          "(overrides [ai] provider)")
     run.add_argument("--mock", action="store_true", help="use fake prices instead of Binance (no internet needed)")
     run.add_argument("--db", type=Path, default=DEFAULT_DB,
                      help=f"account database (default: {DEFAULT_DB}); delete it or use another path to start over")
@@ -80,6 +85,10 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     plan, ui = cfg.plan, cfg.ui
     if args.duration is not _NOT_GIVEN:
         plan = dataclasses.replace(plan, run=dataclasses.replace(plan.run, duration=args.duration))
+    if args.ai is not None:
+        cfg = dataclasses.replace(cfg, ai=dataclasses.replace(cfg.ai, provider=AIProvider(args.ai)))
+        if cfg.ai.provider == AIProvider.ANTHROPIC and cfg.ai.price is None:
+            raise SetupError(f"no known prices for model {cfg.ai.model}; add them to [ai] (see plan.example.toml)")
     if args.ui is not None:
         terminal, web = args.ui
         ui = dataclasses.replace(ui, terminal=terminal, web=web)
@@ -107,8 +116,7 @@ def describe(cfg: AppConfig, *, mock: bool) -> str:
         f"exit {st.exit.value}, take-profit guidance +{lo}{f'-{hi}' if hi else '+'} %",
         f"Goal        {goal}",
         f"Fees        {(p.fees.rate * 100).normalize():f} % per side, slippage {p.fees.slippage_bps} bps",
-        f"AI          {cfg.ai.provider.value} {cfg.ai.model} (effort {cfg.ai.effort.value}), "
-        f"budget {p.ai_budget.max_cost_per_day_usd} USD/day",
+        f"AI          {_describe_ai(cfg)}",
         f"Reviews     on {p.triggers.candle_close} candle close, {p.triggers.price_move_pct} % moves, "
         f"heartbeat {p.triggers.heartbeat_minutes} min",
         f"Approval    {p.approval.mode.value}",
@@ -119,6 +127,42 @@ def describe(cfg: AppConfig, *, mock: bool) -> str:
         f"UI          {', '.join(uis)}",
     ]
     return "\n".join(lines)
+
+
+def _describe_ai(cfg: AppConfig) -> str:
+    ai, budget = cfg.ai, cfg.plan.ai_budget
+    if ai.provider == AIProvider.NONE:
+        return "none (manual trading only)"
+    if ai.provider == AIProvider.RULE_BASED:
+        return "rule_based (simple built-in rules, free; for testing the pipeline)"
+    return (f"{ai.model} (effort {ai.effort.value}), budget {budget.max_cost_per_day_usd} USD/day, "
+            f"at least {budget.min_seconds_between_reviews} s between reviews")
+
+
+async def _check_decision_maker(maker: DecisionMaker | None) -> None:
+    from neontape.adapters.ai.claude import ClaudeDecisionMaker
+    if isinstance(maker, ClaudeDecisionMaker):
+        try:
+            log.info("AI: %s is ready", await maker.check())
+        except Exception as e:
+            raise SetupError(f"Claude is not available: {e}\nSign in with `ant auth login` or set "
+                             "ANTHROPIC_API_KEY; or run with --ai rule_based (free) or --ai none") from None
+
+
+def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
+    """Only the composition root knows the adapters (DESIGN.md 9.4)."""
+    ai = cfg.ai
+    if ai.provider == AIProvider.NONE:
+        return None
+    if cfg.plan.approval.mode == ApprovalMode.MANUAL:
+        raise SetupError('manual approval of AI trades comes after the MVP (DESIGN.md 13.1): set [approval] '
+                         'mode = "auto", or run with --ai none and trade by hand')
+    if ai.provider == AIProvider.RULE_BASED:
+        from neontape.adapters.ai.rule_based import RuleBasedDecisionMaker
+        return RuleBasedDecisionMaker()
+    from neontape.adapters.ai.claude import ClaudeDecisionMaker
+    assert ai.price is not None     # checked when the plan was loaded
+    return ClaudeDecisionMaker(ai.model, ai.effort.value, ai.price)
 
 
 def _fmt(value: Decimal, step: Decimal) -> str:
@@ -201,6 +245,8 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
 
     plan = cfg.plan
     quote, source = plan.account.quote_asset, plan.universe.source
+    maker = _decision_maker(cfg)
+    await _check_decision_maker(maker)
     clock = SystemClock()
     repo = SqliteRepository(db)
     market: BinanceMarket | MockMarket = MockMarket(quote) if mock else BinanceMarket(plan.market.endpoint)
@@ -245,6 +291,10 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
                                  fees, clock, risk, plan.strategy)
         service.listeners.append(trading.on_market_event)
         app = PaperTradingApp(plan, trading, repo, clock)
+        if maker is not None:
+            app.ai = DecisionCycle(plan, trading, maker, SnapshotBuilder(plan, trading, market.feed, clock), repo,
+                                   clock, universe.symbols, start_equity=lambda: app.start_equity)
+            service.listeners.append(app.ai.on_market_event)
 
         feed = asyncio.create_task(service.run(), name="market-feed")
         tasks.append(feed)
@@ -259,9 +309,14 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
             asyncio.create_task(_report_status(state, service, app), name="status"),
             asyncio.create_task(keep_universe_fresh(universe_service, service, clock,
                                                     plan.universe.refresh.total_seconds(),
-                                                    held=trading.held_symbols), name="universe-refresh"),
+                                                    held=trading.held_symbols,
+                                                    on_change=app.ai.set_tradable if app.ai else None),
+                                name="universe-refresh"),
             asyncio.create_task(app.watch(), name="watch"),
         ]
+        ai_task = asyncio.create_task(app.ai.run(), name="ai") if app.ai is not None else None
+        if ai_task is not None:
+            tasks.append(ai_task)
         duration = plan.run.duration
         stopped = asyncio.create_task(app.stopped.wait())
         done, _ = await asyncio.wait({feed, stopped}, timeout=duration.total_seconds() if duration else None,
@@ -276,6 +331,9 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         elif not app.stopped.is_set():
             app.stop(f"run duration {format_duration(duration)} reached")
         log.info("ending the run: %s", app.stop_reason)
+        if ai_task is not None:     # no AI orders while the run is being closed
+            ai_task.cancel()
+            await asyncio.gather(ai_task, return_exceptions=True)
         if terminal is not None:
             terminal.detach()
             terminal = None
@@ -304,15 +362,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except PlanError as e:
         print(e, file=sys.stderr)
         return 2
-    cfg = apply_overrides(cfg, args)
+    try:
+        cfg = apply_overrides(cfg, args)
+    except SetupError as e:
+        print(e, file=sys.stderr)
+        return 2
     print(describe(cfg, mock=args.mock), flush=True)
     duration, style = cfg.plan.run.duration, cfg.plan.strategy
     if duration is not None and duration < style.min_run:
         print(f"\nWarning: a {format_duration(duration)} run is short for the {style.style.value} style, "
               f"which needs at least {format_span(style.min_run)}. Open positions carry over to the next run.",
               flush=True)
-    print(f"\nPaper trading with manual commands; the AI arrives in M4. Account: {args.db}. Ctrl+C to stop.\n",
-          flush=True)
+    who = "you and the AI" if cfg.ai.provider != AIProvider.NONE else "you (manual commands)"
+    print(f"\nPaper trading: {who}. Account: {args.db}. Type 'help' for commands, Ctrl+C to stop.\n", flush=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # one line per HTTP request is noise
     try:
