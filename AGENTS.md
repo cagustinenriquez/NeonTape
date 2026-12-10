@@ -61,6 +61,7 @@ python -m neontape run --plan plan.toml --mock          # fake prices, no intern
 python -m neontape run --plan plan.toml --db data/test.db   # a separate paper account
 python -m neontape run --plan plan.toml --ui web        # web dashboard on localhost:8080
 python -m neontape run --plan plan.toml --duration 1h   # 15m | 30m | 1h | 6h | 8h | until-stopped (default)
+scripts/overnight.sh [8h] [options]                     # unattended: keeps the PC awake, logs to data/logs/
 ```
 
 ## Code style
