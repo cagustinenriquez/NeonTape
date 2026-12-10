@@ -13,10 +13,13 @@ from decimal import Decimal
 
 from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
-from neontape.domain.decision import Action, ActionType, DecisionRecord, DecisionResult, PastDecision, Snapshot
+from neontape.domain.decision import (
+    Action, ActionType, AIUsage, DecisionRecord, DecisionResult, PastDecision, Snapshot,
+)
 from neontape.domain.indicators import pct_change
 from neontape.domain.market import Candle, MarketEvent, Trade, interval_ms
 from neontape.domain.plan import Plan
+from neontape.domain.report import AIReport
 from neontape.domain.risk import Level
 from neontape.domain.trading import OrderRejected, Origin
 from neontape.ports.outbound import Clock, DecisionMaker, Repository
@@ -51,6 +54,9 @@ class DecisionCycle:
         self.reviewing = False
         self.session_cost = Decimal(0)
         self.reviews = 0
+        self._model = ""
+        self._failed = self._executed = self._rejected = self._holds = 0
+        self._usage = AIUsage()
         self.last: DecisionRecord | None = None
         self._budget_note_day = ""
         self._day = repo.get_state("ai_day") or ""
@@ -148,7 +154,13 @@ class DecisionCycle:
                 snapshot_summary=_summary(snap), response=result.raw, outcome="\n".join(outcomes) or "no actions",
                 error=result.error, usage=result.usage, cost_usd=result.cost_usd, latency_ms=result.latency_ms)
             self._repo.save_decision(record)
-            self.last, self.reviews = record, self.reviews + 1
+            self.last, self.reviews, self._model = record, self.reviews + 1, result.model
+            self._failed += result.decision is None
+            u0 = self._usage
+            self._usage = AIUsage(u0.input_tokens + result.usage.input_tokens,
+                                  u0.output_tokens + result.usage.output_tokens,
+                                  u0.cache_read_tokens + result.usage.cache_read_tokens,
+                                  u0.cache_write_tokens + result.usage.cache_write_tokens)
             u = result.usage
             log.info("AI decision in %.1f s, cost %.4f USD (in %d, out %d, cache read %d, write %d tokens)%s",
                      result.latency_ms / 1000, result.cost_usd, u.input_tokens, u.output_tokens,
@@ -176,12 +188,25 @@ class DecisionCycle:
             self._repo.set_state({"ai_journal": d.journal[:JOURNAL_MAX_CHARS]})
         outcomes: list[str] = []
         handled: set[str] = set()
+        self._rejected += d.dropped
+        if d.dropped:
+            outcomes.append(f"{d.dropped} malformed action(s) ignored: {result.error}")
         for a in d.actions:
             try:
                 outcomes.append(await self._execute(a, snap, handled))
+                if a.type == ActionType.HOLD:
+                    self._holds += 1
+                else:
+                    self._executed += 1
             except OrderRejected as e:
+                self._rejected += 1
                 outcomes.append(f"{_describe(a)}: REJECTED: {e}  (reason given: {a.reason})")
         return outcomes, handled
+
+    def report(self) -> AIReport:
+        """This session's reviews, actions, tokens and cost, for the session report."""
+        return AIReport(self._maker.name, self._model or "-", self.reviews, self._failed, self._executed,
+                        self._rejected, self._holds, self._usage, self.session_cost)
 
     def _symbol(self, raw: str | None) -> str:
         if not raw:

@@ -32,7 +32,9 @@ class PaperTradingApp:
         self._trading = trading
         self._repo = repo
         self._clock = clock
-        self._tracker = SessionTracker(plan.goal, trading.fees)
+        self._tracker = SessionTracker(plan.goal, trading.fees, trading.account.quote_asset)
+        trading.on_fill.append(self._tracker.on_fill)
+        trading.on_exit.append(self._tracker.on_exit)
         self._session_id = 0
         self.ai: DecisionCycle | None = None
         self.stopped = asyncio.Event()
@@ -65,6 +67,7 @@ class PaperTradingApp:
         while not self.stopped.is_set():
             await self._clock.sleep(WATCH_SECONDS)
             now, equity = self._clock.now_ms(), self._trading.equity()
+            self._tracker.observe(now, equity)
             if now - last_snapshot >= EQUITY_SNAPSHOT_SECONDS * 1000:
                 self._repo.save_equity(now, equity)
                 last_snapshot = now
@@ -83,6 +86,8 @@ class PaperTradingApp:
     async def _check_risk(self, equity: Decimal) -> None:
         risk = self._trading.risk
         for event in risk.update(equity):
+            self._tracker.note(self._clock.now_ms(), "daily loss limit reached" if event == "daily_limit"
+                               else f"kill switch: {risk.kill_reason}")
             if event == "daily_limit":
                 log.warning("RISK daily loss limit (-%s %%) reached: no new buys until tomorrow (UTC)",
                             risk.settings.daily_loss_limit_pct)
@@ -177,12 +182,16 @@ class PaperTradingApp:
 
     def report(self) -> SessionReport:
         _, equity, positions = self.portfolio()
-        st, t = self._trading.stats, self._tracker
+        st, t, now = self._trading.stats, self._tracker, self._clock.now_ms()
         return SessionReport(
-            started_ms=t.started_ms, ended_ms=self._clock.now_ms(), start_equity=t.start_equity,
+            started_ms=t.started_ms, ended_ms=now, start_equity=t.start_equity,
             end_equity=equity, fees_paid=st.fees_paid,
             ai_cost=self.ai.session_cost if self.ai is not None else Decimal(0), fills=st.fills,
             realized_pnl=st.realized_pnl, positions=positions, baselines=t.baselines(self._trading.bids()),
             benchmark=self._plan.goal.benchmark, target_pct=self._plan.goal.target_pct,
             account_start=self._trading.account.starting_usd, quote_asset=self.quote_asset,
-            stop_reason=self.stop_reason or "still running")
+            stop_reason=self.stop_reason or "still running", style=self._plan.strategy.style.value,
+            fees_due=self._trading.exit_fees_due(), trades=t.trades(), coins=t.coin_lines(),
+            curve=t.curve(now, equity) if t.started_ms else None, exits=dict(t.exits),
+            risk_rejections=st.risk_rejections, risk_events=tuple(t.events),
+            ai=self.ai.report() if self.ai is not None else None)
