@@ -37,6 +37,7 @@ class SessionStats:
     fees_paid: Decimal = Decimal(0)        # in the quote asset
     realized_pnl: Decimal = Decimal(0)
     volume: Decimal = Decimal(0)
+    risk_rejections: int = 0               # orders and level changes refused by the risk check
 
 
 class TradingService:
@@ -102,13 +103,21 @@ class TradingService:
                 out[s] = p
         return out
 
-    def equity(self) -> Decimal:
+    def _symbol_of(self) -> dict[str, str]:
         symbol_of = {p.base_asset: s for s, p in self.account.positions.items()}
         for s in self._state.symbols:
             r = self._rules(s)
             if r is not None:
                 symbol_of.setdefault(r.base_asset, s)
-        return self.account.equity(self.bids(), self.fees.rate, symbol_of)
+        return symbol_of
+
+    def equity(self) -> Decimal:
+        return self.account.equity(self.bids(), self.fees.rate, self._symbol_of())
+
+    def exit_fees_due(self) -> Decimal:
+        """Selling fees that equity already deducts for the coins still held."""
+        bids, symbol_of = self.bids(), self._symbol_of()
+        return self.account.equity(bids, Decimal(0), symbol_of) - self.account.equity(bids, self.fees.rate, symbol_of)
 
     # --- placing orders ---------------------------------------------------
     async def buy(self, symbol: str, *, quote_amount: Decimal | None = None, quantity: Decimal | None = None,
@@ -170,6 +179,7 @@ class TradingService:
 
     def _check(self, what: str, origin: Origin, violations: list[str]) -> None:
         if violations:
+            self.stats.risk_rejections += 1
             log.info("RISK rejected %s (%s): %s", what, origin.value, "; ".join(violations))
             raise OrderRejected("risk check: " + "; ".join(violations))
 

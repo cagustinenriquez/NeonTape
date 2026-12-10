@@ -1,7 +1,8 @@
 """Report data: positions and the session result (DESIGN.md 7.3, 8). Pure, no I/O."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
+from neontape.domain.decision import AIUsage
 from neontape.domain.plan import Benchmark
 
 
@@ -17,6 +18,87 @@ class PositionLine:
     take_profit: Decimal | None = None
     trailing: bool = False
     hold_until_ms: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedTrade:
+    """A filled sell: realized P&L after both fees (the buy fee is in the cost)."""
+    order_id: str
+    symbol: str
+    time_ms: int
+    pnl: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class TradeStats:
+    closed: tuple[ClosedTrade, ...]
+    buys: int                           # filled buy orders
+    sells: int                          # filled sell orders
+    volume: Decimal                     # traded value, quote asset
+
+    @property
+    def wins(self) -> tuple[ClosedTrade, ...]:
+        return tuple(t for t in self.closed if t.pnl > 0)
+
+    @property
+    def losses(self) -> tuple[ClosedTrade, ...]:
+        return tuple(t for t in self.closed if t.pnl <= 0)
+
+    @property
+    def win_rate_pct(self) -> Decimal | None:
+        return Decimal(len(self.wins)) / len(self.closed) * 100 if self.closed else None
+
+    @property
+    def avg_win(self) -> Decimal | None:
+        w = self.wins
+        return sum((t.pnl for t in w), Decimal(0)) / len(w) if w else None
+
+    @property
+    def avg_loss(self) -> Decimal | None:
+        lo = self.losses
+        return sum((t.pnl for t in lo), Decimal(0)) / len(lo) if lo else None
+
+    @property
+    def best(self) -> ClosedTrade | None:
+        return max(self.closed, key=lambda t: t.pnl, default=None)
+
+    @property
+    def worst(self) -> ClosedTrade | None:
+        return min(self.closed, key=lambda t: t.pnl, default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class CoinLine:
+    symbol: str
+    buys: int
+    sells: int
+    realized: Decimal
+    fees: Decimal                       # quote asset
+
+
+@dataclass(frozen=True, slots=True)
+class EquityCurve:
+    samples: tuple[Decimal, ...]        # about one per minute, oldest first
+    low: Decimal
+    low_ms: int
+    peak: Decimal
+    peak_ms: int
+    max_drawdown_pct: Decimal           # largest fall from a running peak during the session
+    drawdown_from_ms: int
+    drawdown_to_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class AIReport:
+    maker: str                          # "claude" or "rule_based"
+    model: str
+    reviews: int
+    failed: int                         # no usable answer: counted as hold
+    executed: int                       # actions that went through
+    rejected: int                       # actions refused by validation or the risk check
+    holds: int
+    usage: AIUsage
+    cost: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +118,15 @@ class SessionReport:
     account_start: Decimal
     quote_asset: str
     stop_reason: str
+    style: str = ""
+    fees_due: Decimal = Decimal(0)              # selling fees for coins still held (deducted in equity)
+    trades: TradeStats = TradeStats((), 0, 0, Decimal(0))
+    coins: tuple[CoinLine, ...] = ()
+    curve: EquityCurve | None = None
+    exits: dict[str, int] = field(default_factory=dict)     # engine exits by kind
+    risk_rejections: int = 0
+    risk_events: tuple[str, ...] = ()
+    ai: AIReport | None = None
 
     @property
     def result(self) -> Decimal:
@@ -44,6 +135,20 @@ class SessionReport:
     @property
     def result_pct(self) -> Decimal:
         return self.result / self.start_equity * 100 if self.start_equity else Decimal(0)
+
+    @property
+    def unrealized(self) -> Decimal:
+        return sum((p.unrealized for p in self.positions), Decimal(0))
+
+    @property
+    def gross(self) -> Decimal:
+        """The change in equity before trading fees and AI cost (DESIGN.md 8)."""
+        return self.end_equity - self.start_equity + self.fees_paid + self.fees_due
+
+    @property
+    def fee_share_pct(self) -> Decimal | None:
+        """Fees (paid and due) as a share of the gross result; None if there was no gross profit."""
+        return (self.fees_paid + self.fees_due) / self.gross * 100 if self.gross > 0 else None
 
     @property
     def account_pct(self) -> Decimal:

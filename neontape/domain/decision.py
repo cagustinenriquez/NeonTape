@@ -44,6 +44,7 @@ class Action:
 class Decision:
     actions: tuple[Action, ...]
     journal: str
+    dropped: int = 0              # actions left out because they were malformed or beyond MAX_ACTIONS
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,4 +256,5 @@ def parse_decision(data: Any) -> tuple[Decision, list[str]]:
     if len(data["actions"]) > MAX_ACTIONS:
         problems.append(f"only the first {MAX_ACTIONS} actions are used")
     journal = data.get("journal")
-    return Decision(tuple(actions), journal if isinstance(journal, str) else ""), problems
+    dropped = len(data["actions"]) - len(actions)
+    return Decision(tuple(actions), journal if isinstance(journal, str) else "", dropped), problems
