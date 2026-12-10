@@ -8,19 +8,11 @@ What's left after the MVP path (M2 → M3 → M4 → M5). [DESIGN.md](DESIGN.md)
   `neontape run --plan plan.example.toml --ai anthropic --duration 15m --db data/claude-test.db`
   Check: the startup check passes, the structured output is accepted, the decision log has tokens and cost, and caching shows `cache read` > 0 on the second review. Then remove the "not yet run against the real API" notes from DESIGN.md (M4 row, 13.1) and AGENTS.md.
 
-## Other models via OpenRouter (proposed, not approved or built)
+## Other models via OpenRouter (built, D26)
 
-Design proposal (needs the user's OK, then D26 in DESIGN.md and a section in AGENTS.md next to "Calling Claude"):
-- `[ai] provider = "openrouter"`, `model` = any OpenRouter model ID (e.g. `openai/gpt-5`); also `--ai openrouter`. Key from the `OPENROUTER_API_KEY` env var only.
-- Same prompt, snapshot, answer schema and validation as Claude: move `INSTRUCTIONS`, `plan_rules`, `render_snapshot` and `SCHEMA` from `adapters/ai/claude.py` into a shared `adapters/ai/prompt.py`.
-- Call OpenRouter's chat-completions HTTP API with `httpx` (no new dependency).
-- Request a strict JSON schema when the model supports it, otherwise JSON in the prompt; the answer is always parsed and validated; a bad answer counts as hold.
-- Cost from OpenRouter's per-model prices (read at startup) or as reported per call, with the `[ai]` price override; same daily budget; shown in the report.
-- Startup check: the key works and the model exists.
-- Claude keeps the direct Anthropic SDK path (AGENTS.md). No port change (`DecisionMaker` stays).
-- Prepares the M8 council (mixing models).
-
-Blockers: `openrouter.ai` was unreachable from the dev environment (docs and API), so the API details must be checked before coding; a live test needs an OpenRouter key and costs money.
+- [ ] Run a real model through OpenRouter: needs an OpenRouter key in `OPENROUTER_API_KEY` and costs money (ask first):
+  `neontape run --plan plan.example.toml --ai openrouter --model <id> --duration 15m --db data/or-test.db`
+  Checked so far: offline with recorded data, and live with a fake key (model list read, 401 counted as hold).
 
 ## Left out of the MVP (DESIGN.md 13.1)
 
