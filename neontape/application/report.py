@@ -181,6 +181,10 @@ def format_report(r: SessionReport) -> str:
         f"Trading fees     {r.fees_paid:>14,.2f} {q}   (included in equity)",
         f"AI cost          {r.ai_cost:>14,.{4 if 0 < r.ai_cost < Decimal('0.01') else 2}f} {q}",
         f"RESULT           {r.result:>+14,.2f} {q}   ({r.result_pct:+.2f} %)",
+        "Pace             " + (f"{r.pct_per_hour:+.3f} %/hour = {r.pct_per_day:+.2f} %/day   "
+                               "(the result spread evenly over the run; not a forecast)"
+                               if r.pct_per_hour is not None and r.pct_per_day is not None
+                               else "run shorter than 1 hour: no pace"),
         thin,
         "Compared with (same period, same fees):",
     ]

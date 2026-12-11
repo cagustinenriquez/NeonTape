@@ -63,6 +63,12 @@ class Activity(StrEnum):
     ACTIVELY = "actively"
 
 
+class Speed(StrEnum):
+    PATIENT = "patient"
+    NORMAL = "normal"
+    FAST = "fast"
+
+
 class Benchmark(StrEnum):
     BEAT_CASH = "beat_cash"
     BEAT_HOLD = "beat_hold"
@@ -161,6 +167,7 @@ class AIPreferences:
     which is enforced in code. Neutral by default; set from the Controls panel."""
     risk_appetite: RiskAppetite = RiskAppetite.BALANCED
     activity: Activity = Activity.NORMAL
+    speed: Speed = Speed.NORMAL         # how much time matters (D33)
     focus: tuple[str, ...] = ()         # symbols to prefer
     avoid: tuple[str, ...] = ()         # symbols the AI must not buy
     note: str = ""

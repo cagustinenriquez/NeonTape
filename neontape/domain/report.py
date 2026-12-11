@@ -6,6 +6,9 @@ from neontape.domain.decision import AIUsage
 from neontape.domain.plan import Benchmark
 
 
+MIN_PACE_HOURS = 1      # shorter runs show no pace: a few minutes say nothing about a day
+
+
 @dataclass(frozen=True, slots=True)
 class PositionLine:
     symbol: str
@@ -136,6 +139,21 @@ class SessionReport:
     @property
     def result_pct(self) -> Decimal:
         return self.result / self.start_equity * 100 if self.start_equity else Decimal(0)
+
+    @property
+    def hours(self) -> Decimal:
+        return Decimal(max(0, self.ended_ms - self.started_ms)) / 3_600_000
+
+    @property
+    def pct_per_hour(self) -> Decimal | None:
+        """The result spread evenly over the run (D33): compares runs of different lengths.
+        None for runs too short to say anything."""
+        return self.result_pct / self.hours if self.hours >= MIN_PACE_HOURS else None
+
+    @property
+    def pct_per_day(self) -> Decimal | None:
+        per_hour = self.pct_per_hour
+        return per_hour * 24 if per_hour is not None else None
 
     @property
     def unrealized(self) -> Decimal:
