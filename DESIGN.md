@@ -352,7 +352,7 @@ Tables: `plan` (snapshot of the configuration at start), `balances`, `orders`, `
 ## 12. User interfaces (both optional)
 
 - `--ui terminal`: live dashboard (equity, positions, latest decisions, pending proposals) and commands such as approve, reject, mode, review, pause and report.
-- `--ui web`: the same as a web page at `localhost:8080`, with live updates through server-sent events.
+- `--ui web`: a dashboard page at `http://127.0.0.1:8080`, with live updates through server-sent events (section 12.2).
 - `--ui none`: logs only.
 - Until the dashboard exists (M5), the terminal UI is a set of typed commands while the run goes on: `buy COIN USD [@ PRICE]`, `sell COIN all|N%|QTY [@ PRICE]`, `cancel ID|all`, `orders`, `portfolio`, `report`, `stop`, `help`.
 - Several UIs can run at the same time; all of them use the `TradingApp` port.
@@ -377,6 +377,23 @@ python -m neontape run --plan plan.toml --duration 15m
   5. The state is saved to SQLite, so the next run continues the same account.
 - The time limit uses the `Clock` port, so the same flag works in backtests, where `--duration 8h` means 8 hours of simulated time.
 
+### 12.2 Web dashboard (M6, D29)
+
+- **Page:** the static files in `front/` (Vue 3, included in the folder; nothing is loaded from the internet). Install the server with `pip install -e ".[dev,web]"`; start it with `--ui web` or `[ui] web = true` (port `[ui] web_port`, default 8080).
+- **Server:** `adapters/ui/web.py` runs FastAPI and uvicorn inside the trading process, on the session's asyncio loop. It listens on **127.0.0.1 only**, accepts only `Host` headers for localhost (against DNS rebinding), and takes commands only as `application/json` from the same origin (against other web pages posting to it). There is no login: anyone who can open the port on this computer can trade the paper account.
+- **Live state:** `GET /api/stream` (server-sent events) sends a `state` event about once a second with everything the page shows: the run (times, feed status, coins with their last hour of prices, spread, whether they can be bought), the account and positions, open orders, this session's fills and its last 20 AI reviews, the risk status, the AI status, the report so far, and the last 5 minutes of equity. When the run ends it sends a `final` event with the report, and the server stays up 5 more seconds so open pages receive it.
+- **Commands** (`POST`, JSON body; errors answer `400 {"error": "..."}`). Each goes through the `TradingApp` port, so the same validation and risk check apply as for the terminal:
+
+  | Path | Body | Does |
+  |---|---|---|
+  | `/api/buy` | `symbol`, `quote_amount`, `limit_price`?, `stop_loss_pct`?, `take_profit_pct`? | buy; levels in % from the entry, defaults as in the terminal |
+  | `/api/sell` | `symbol`, `percent` (0–100], `limit_price`? | sell part or all of a position |
+  | `/api/levels` | `symbol`, `stop_loss_pct`?, `take_profit_pct`? | move a position's levels (% from the current bid) |
+  | `/api/cancel`, `/api/cancel-all` | `order_id` / none | cancel orders |
+  | `/api/review`, `/api/resume`, `/api/stop` | none | ask the AI, clear the kill switch, end the run |
+
+- **Numbers** go out as JSON numbers (floats, for display only). Numbers coming in are read as text and converted to `Decimal`; anything not a finite positive number is refused before it reaches the port.
+
 ## 13. Milestones
 
 | # | Milestone | Done when | Status |
@@ -388,7 +405,7 @@ python -m neontape run --plan plan.toml --duration 15m
 | M3 | Risk | All rules in section 7, including `min_hold`, `max_hold` and the three exit methods (7.2), stop-loss and take-profit, kill switch | done |
 | M4 | AI decisions | Triggers, snapshot, Claude adapter, cost tracking, auto and manual approval | done for the MVP: auto approval (manual approval follows the MVP, 13.1); the Claude adapter has not yet been run against the real API |
 | M5 | Reports and terminal UI | Metrics and baselines from section 8, the three benchmarks and the verdict (7.3), terminal dashboard | done for the MVP: end-of-run report (the terminal dashboard follows the MVP) |
-| M6 | Web dashboard | Web UI with the same functions as the terminal | todo |
+| M6 | Web dashboard | Web UI with the same functions as the terminal | done (D29) |
 | M7 | Backtesting | Download historical candles, replay feed, simulated clock | todo |
 | M8 | Council | Several AI decision makers whose votes are combined | todo |
 
@@ -437,6 +454,7 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D26 | 2026-12-09 | Other models through **OpenRouter** (`[ai] provider = "openrouter"` or `--ai openrouter`, `model` = any OpenRouter model ID such as `openai/gpt-5`; `--model` overrides the model for any provider). The key comes only from the `OPENROUTER_API_KEY` environment variable. Every model gets the same instructions, plan rules, snapshot and answer schema as Claude (shared in `adapters/ai/prompt.py`). The adapter calls OpenRouter's chat-completions HTTP API with `httpx` (no new dependency). Before the run it reads OpenRouter's public model list: the model must exist; models that support structured outputs get the JSON schema (strict) and `provider.require_parameters`, others are asked for the JSON in the prompt; `reasoning.effort` is sent when the model accepts the configured effort. The answer is always parsed and validated; HTTP errors, `content_filter`, a cut-off (`length`) or invalid JSON count as hold. The cost of each call is OpenRouter's `usage.cost`, counted against the same daily budget. A wrong key is not detected before the run (no documented key check); it shows as failed reviews. Claude keeps the direct Anthropic SDK adapter. The `DecisionMaker` port is unchanged. |
 | D27 | 2026-12-09 | The default decision maker is **OpenRouter with `deepseek/deepseek-v4.1-flash`** (the user's choice: the cheapest of the options, about 0.002 USD per review, estimated), replacing the default of D10. Each provider has its own default model (Claude: `claude-opus-5-5`), used when `[ai] model` is left out or when `--ai` switches to a provider the plan's model doesn't fit. |
 | D28 | 2026-12-11 | The **price-move trigger** (5.1) counts only coins the account holds. In an 8-hour run, 44 of 52 reviews came from one volatile coin nobody held (EDENUSDT moving ±3 %), and the AI rejected it every time; those reviews can delay useful ones through `min_seconds_between_reviews`. Coins not held are still reviewed at every review-candle close. Considered: a threshold scaled to each coin's volatility, and one move trigger per coin per candle. |
+| D29 | 2026-12-11 | M6 details (web dashboard, section 12.2). The page is the user's `front/` folder; the server is FastAPI and uvicorn in the trading process (optional extra `web`), bound to 127.0.0.1, with the API in 12.2. **Port changed:** `TradingApp` gained `dashboard()`, which returns what the terminal port did not have (domain type `Dashboard` in `domain/dashboard.py`): the run status (times, feed), the coins (last price, bid, ask, spread, the last 60 one-minute closes, buyable or sell-only), this session's fills and its recent AI reviews, and the last 5 minutes of equity. `DecisionCycle` keeps its last 20 reviews in memory for it. |
 
 ## 15. Open questions
 

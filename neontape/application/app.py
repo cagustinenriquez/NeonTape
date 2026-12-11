@@ -7,34 +7,47 @@ and save the report).
 """
 import asyncio
 import logging
+from collections import deque
+from collections.abc import Collection
 from decimal import Decimal
 
 from neontape.application.decisions import DecisionCycle
+from neontape.application.market_state import MarketState
 from neontape.application.report import SessionTracker, format_report
 from neontape.application.trading import TradingService
 from neontape.domain.account import Position
+from neontape.domain.dashboard import CoinTicker, Dashboard, RunStatus
 from neontape.domain.decision import AIStatus
 from neontape.domain.plan import Benchmark, KillSwitchAction, OnEnd, Plan
 from neontape.domain.report import PositionLine, SessionReport
 from neontape.domain.risk import Level, RiskStatus
-from neontape.domain.trading import Order, Origin
+from neontape.domain.trading import Fill, Order, Origin
 from neontape.ports.outbound import Clock, Repository
 
 log = logging.getLogger(__name__)
 
 EQUITY_SNAPSHOT_SECONDS = 60
 WATCH_SECONDS = 5
+EQUITY_LINE_POINTS = 60           # one per WATCH_SECONDS: the last 5 minutes
+PRICE_LINE_CANDLES = 60           # one-minute closes per coin on the dashboard
+FILLS_KEPT = 500
 
 
 class PaperTradingApp:
-    def __init__(self, plan: Plan, trading: TradingService, repo: Repository, clock: Clock):
+    def __init__(self, plan: Plan, trading: TradingService, repo: Repository, clock: Clock, market: MarketState):
         self._plan = plan
+        self._market = market
         self._trading = trading
         self._repo = repo
         self._clock = clock
         self._tracker = SessionTracker(plan.goal, trading.fees, trading.account.quote_asset)
         trading.on_fill.append(self._tracker.on_fill)
         trading.on_exit.append(self._tracker.on_exit)
+        trading.on_fill.append(self._keep_fill)
+        self._fills: deque[Fill] = deque(maxlen=FILLS_KEPT)
+        self._equity_line: deque[tuple[int, Decimal]] = deque(maxlen=EQUITY_LINE_POINTS)
+        self.tradable: tuple[str, ...] = ()
+        self.ends_at_ms: int | None = None
         self._session_id = 0
         self.ai: DecisionCycle | None = None
         self.stopped = asyncio.Event()
@@ -50,6 +63,7 @@ class PaperTradingApp:
 
     # --- session lifecycle -----------------------------------------------
     def start(self, universe: tuple[str, ...], summary: str) -> None:
+        self.tradable = universe
         asks = {}
         for s in universe:
             q = self._trading.quote(s)
@@ -57,6 +71,9 @@ class PaperTradingApp:
                 asks[s] = q.ask
         now, equity = self._clock.now_ms(), self._trading.equity()
         self._tracker.start(now, equity, asks)
+        duration = self._plan.run.duration
+        self.ends_at_ms = now + int(duration.total_seconds() * 1000) if duration else None
+        self._equity_line.append((now, equity))
         self._session_id = self._repo.start_session(now, equity, summary)
         self._repo.save_equity(now, equity)
         log.info("session %d started: equity %.2f %s", self._session_id, equity, self.quote_asset)
@@ -68,6 +85,7 @@ class PaperTradingApp:
             await self._clock.sleep(WATCH_SECONDS)
             now, equity = self._clock.now_ms(), self._trading.equity()
             self._tracker.observe(now, equity)
+            self._equity_line.append((now, equity))
             if now - last_snapshot >= EQUITY_SNAPSHOT_SECONDS * 1000:
                 self._repo.save_equity(now, equity)
                 last_snapshot = now
@@ -97,6 +115,15 @@ class PaperTradingApp:
                             "; selling everything" if action == KillSwitchAction.CLOSE_ALL else "")
                 if action == KillSwitchAction.CLOSE_ALL:
                     await self._trading.close_all("kill switch")
+
+    def set_tradable(self, symbols: Collection[str]) -> None:
+        """The universe changed: new buys only in these coins."""
+        self.tradable = tuple(symbols)
+        if self.ai is not None:
+            self.ai.set_tradable(symbols)
+
+    def _keep_fill(self, fill: Fill, pnl: Decimal) -> None:
+        self._fills.append(fill)
 
     def stop(self, reason: str) -> None:
         if not self.stopped.is_set():
@@ -195,3 +222,20 @@ class PaperTradingApp:
             curve=t.curve(now, equity) if t.started_ms else None, exits=dict(t.exits),
             risk_rejections=st.risk_rejections, risk_events=tuple(t.events),
             ai=self.ai.report() if self.ai is not None else None)
+
+    def dashboard(self) -> Dashboard:
+        m, tradable = self._market, set(self.tradable)
+        coins = []
+        for s in m.symbols:
+            q, t = m.quote(s), m.last_trade(s)
+            closes = [c.close for c in m.candles(s)[-PRICE_LINE_CANDLES:]]
+            live = m.open_candle(s)
+            if live is not None:
+                closes = [*closes[1 - PRICE_LINE_CANDLES:], live.close]
+            coins.append(CoinTicker(s, s in tradable, t.price if t else (closes[-1] if closes else None),
+                                    q.bid if q else None, q.ask if q else None, q.spread_bps if q else None,
+                                    tuple(closes)))
+        run = RunStatus(not self.stopped.is_set(), self.stop_reason, self._clock.now_ms(), self._tracker.started_ms,
+                        self.ends_at_ms, m.connected, m.status_detail)
+        decisions = tuple(self.ai.history) if self.ai is not None else ()
+        return Dashboard(run, tuple(coins), tuple(self._fills), decisions, tuple(self._equity_line))

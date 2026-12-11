@@ -17,7 +17,7 @@ What's left after the MVP path (M2 → M3 → M4 → M5). [DESIGN.md](DESIGN.md)
 - [ ] Manual approval of AI trades (rest of M4): proposals, approve/reject, `proposal_ttl_seconds`, stale-price check (DESIGN.md 5.5). A plan with `mode = "manual"` and an AI is refused at startup until then.
 - [ ] Try the `ai_decides` exit method in a run (implemented with M3, D23, never exercised).
 - [ ] Live terminal dashboard (rest of M5).
-- [ ] M6 web dashboard.
+- [x] M6 web dashboard (D29): `--ui web`, page in `front/`, server in `adapters/ui/web.py`.
 - [ ] M7 backtesting (history download, replay feed, simulated clock). Use `rule_based` for long backtests; LLM only on data after its training cutoff.
 - [ ] M8 council of decision makers.
 

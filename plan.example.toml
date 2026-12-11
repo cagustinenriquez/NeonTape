@@ -78,4 +78,4 @@ on_end   = "keep"                # "keep" positions for the next run, or "close_
 [ui]
 terminal = true
 web      = false
-web_port = 8080
+web_port = 8080                  # the dashboard: http://127.0.0.1:8080 (needs pip install -e ".[web]")
