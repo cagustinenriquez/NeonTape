@@ -31,6 +31,8 @@ export const ReportPanel = {
           <small>Result, after fees and AI cost</small>
           <b>{{ signed(report.result) }} <i>{{ quote }}</i></b>
           <span>{{ pct(report.result_pct) }}</span>
+          <small v-if="report.pct_per_day != null">pace {{ pct(report.pct_per_day) }} a day</small>
+          <small v-else>pace: after the first hour</small>
         </p>
         <dl class="kv">
           <div><dt>Trading fees</dt><dd>{{ num(report.fees_paid + report.fees_due) }}</dd></div>

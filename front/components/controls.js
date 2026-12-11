@@ -31,6 +31,7 @@ const HOURS = new Set(['min_hold', 'max_hold']);
 const APPETITE = [['very_cautious', 'Very cautious'], ['cautious', 'Cautious'], ['balanced', 'Balanced'],
                   ['bold', 'Bold'], ['very_bold', 'Very bold']];
 const ACTIVITY = [['rarely', 'Rarely'], ['normal', 'Normal'], ['actively', 'Actively']];
+const SPEED = [['patient', 'Patient'], ['normal', 'Normal'], ['fast', 'Fast']];
 // What the AI is told for each choice (the same words as adapters/ai/prompt.py). The risk limits always apply.
 const MEANING = {
   very_cautious: 'The AI is told: protect the money first, only the strongest setups, small orders (about a quarter of the limit), close stops, and cash when in doubt.',
@@ -39,7 +40,9 @@ const MEANING = {
   bold: 'The AI is told: take more risk, orders up to the limits, and less certain setups are acceptable. The risk limits still apply.',
   very_bold: 'The AI is told: take a lot of risk, the full per-trade limit on good setups, and speculative setups and volatile coins are acceptable. The risk limits still apply.',
   rarely: 'The AI is told: trade only clear setups; holding cash is fine.',
-  normal: 'No extra instruction about how often to trade.',
+  normal: 'No extra instruction.',
+  patient: 'The AI is told: time is not pressing; let positions develop and don\'t trade just to be active.',
+  fast: 'The AI is told: profit in as little time as possible; prefer setups that can reach their take-profit within hours, and sell positions that aren\'t moving. Lower Min hold too, or it can\'t sell early.',
   actively: 'The AI is told: act on reasonable setups instead of waiting for perfect ones.',
 };
 
@@ -51,7 +54,7 @@ function toDraft(c) {
   }
   d.candle_close = c.candle_close;
   const p = c.preferences;
-  d.preferences = { risk_appetite: p.risk_appetite, activity: p.activity, focus: [...p.focus], avoid: [...p.avoid], note: p.note };
+  d.preferences = { risk_appetite: p.risk_appetite, activity: p.activity, speed: p.speed, focus: [...p.focus], avoid: [...p.avoid], note: p.note };
   return d;
 }
 
@@ -71,7 +74,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const ControlsPanel = {
   props: { controls: Object, coins: Array, quote: String },
   emits: ['close', 'submit'],
-  data() { return { draft: toDraft(this.controls.current), GROUPS, CANDLES, APPETITE, ACTIVITY, MEANING }; },
+  data() { return { draft: toDraft(this.controls.current), GROUPS, CANDLES, APPETITE, ACTIVITY, SPEED, MEANING }; },
   computed: {
     base() { return toDraft(this.controls.current); },
     // What Apply would change, in words.
@@ -86,6 +89,7 @@ export const ControlsPanel = {
       const p = this.draft.preferences, q = this.base.preferences;
       if (p.risk_appetite !== q.risk_appetite) out.push(`Risk appetite: ${q.risk_appetite} → ${p.risk_appetite}`);
       if (p.activity !== q.activity) out.push(`Activity: ${q.activity} → ${p.activity}`);
+      if (p.speed !== q.speed) out.push(`Speed: ${q.speed} → ${p.speed}`);
       if (!same([...p.focus].sort(), [...q.focus].sort())) out.push(`Focus: ${this.names(p.focus)}`);
       if (!same([...p.avoid].sort(), [...q.avoid].sort())) out.push(`Avoid: ${this.names(p.avoid)}`);
       if (p.note.trim() !== q.note) out.push('Note to the AI changed');
@@ -137,6 +141,12 @@ export const ControlsPanel = {
               :class="{ chosen: draft.preferences.activity === v }" @click="draft.preferences.activity = v">{{ l }}</button></span>
           </div>
           <p class="hint ctl__meaning">{{ MEANING[draft.preferences.activity] }}</p>
+          <div class="ctl__row">
+            <span class="ctl__label">Speed</span>
+            <span class="chips"><button v-for="[v, l] in SPEED" :key="v" type="button" class="btn btn--tiny"
+              :class="{ chosen: draft.preferences.speed === v }" @click="draft.preferences.speed = v">{{ l }}</button></span>
+          </div>
+          <p class="hint ctl__meaning">{{ MEANING[draft.preferences.speed] }}</p>
           <p class="ctl__label">Coins <small>click: ★ focus → ⛔ avoid (the AI can't buy it) → no preference</small></p>
           <p class="ctl__coins">
             <button v-for="c in coins" :key="c.symbol" type="button" class="coinchip" :class="stance(c.symbol)"

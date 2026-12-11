@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from neontape.domain.controls import Controls, ControlsRejected
-from neontape.domain.plan import Activity, AIPreferences, Plan, RiskAppetite
+from neontape.domain.plan import Activity, AIPreferences, Plan, RiskAppetite, Speed
 from neontape.domain.report import SessionReport
 from neontape.domain.risk import Level
 from neontape.domain.trading import Order, OrderRejected
@@ -77,6 +77,7 @@ def report_json(r: SessionReport) -> dict[str, Any]:
     t = r.trades
     out.update(
         result=float(r.result), result_pct=float(r.result_pct), unrealized=float(r.unrealized),
+        hours=float(r.hours), pct_per_hour=plain(r.pct_per_hour), pct_per_day=plain(r.pct_per_day),
         account_pct=float(r.account_pct), verdict={"won": won, "rule": rule},
         trades={**plain(t), "wins": len(t.wins), "win_rate_pct": plain(t.win_rate_pct),
                 "avg_win": plain(t.avg_win), "avg_loss": plain(t.avg_loss),
@@ -192,13 +193,14 @@ def controls_from(body: dict[str, Any], current: Controls) -> Controls:
         try:
             appetite = RiskAppetite(prefs.get("risk_appetite", p.risk_appetite.value))
             activity = Activity(prefs.get("activity", p.activity.value))
+            speed = Speed(prefs.get("speed", p.speed.value))
         except ValueError as e:
             raise BadRequest(str(e)) from None
         note = prefs.get("note", p.note)
         if not isinstance(note, str):
             raise BadRequest("note must be text")
         changes["preferences"] = AIPreferences(
-            appetite, activity,
+            appetite, activity, speed,
             _coins(prefs["focus"], "focus") if "focus" in prefs else p.focus,
             _coins(prefs["avoid"], "avoid") if "avoid" in prefs else p.avoid,
             note.strip())

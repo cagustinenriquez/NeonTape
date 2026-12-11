@@ -18,13 +18,13 @@ export const Market = {
   template: `
     <section class="panel span-5" data-accent="cyan">
       <h2 class="tag">Coins</h2>
-      <table class="table">
+      <table class="table table--coins">
         <thead><tr><th>Coin</th><th>Last hour</th><th>Last price</th><th></th></tr></thead>
         <tbody>
           <tr v-for="c in coins" :key="c.symbol">
             <td>
               <span class="who"><i class="avatar avatar--sm" :style="{ '--hue': hue(c.symbol) }">{{ coin(c.symbol) }}</i>
-              <span><b>{{ name(c.symbol) }}</b> <small>{{ coin(c.symbol) }}</small><em v-if="!c.tradable" class="mini">sell only</em></span></span>
+              <span class="who__text"><b>{{ name(c.symbol) }}</b><small>{{ coin(c.symbol) }}<em v-if="!c.tradable" class="mini">sell only</em></small></span></span>
             </td>
             <td class="cell--line">
               <Spark :values="c.closes" :down="losing(c)"/>

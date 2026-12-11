@@ -146,6 +146,15 @@ _ACTIVITY = {
 }
 
 
+_SPEED = {
+    "patient": "Time is not pressing: let positions develop toward their take-profit, and don't trade just to be "
+               "active.",
+    "fast": "Time matters: the user wants profit in as little time as possible. Prefer setups that can reach their "
+            "take-profit within hours, and sell positions that aren't moving to free the money for better ones. "
+            "Fees still count: each round trip costs the coin's round_trip_pct.",
+}
+
+
 def preferences_text(s: Snapshot) -> list[str]:
     """The user's wishes from the Controls panel (DESIGN.md 12.3). The risk rules still apply."""
     p = s.preferences
@@ -156,6 +165,8 @@ def preferences_text(s: Snapshot) -> list[str]:
         out.append("- " + _APPETITE[p.risk_appetite.value])
     if p.activity.value in _ACTIVITY:
         out.append("- " + _ACTIVITY[p.activity.value])
+    if p.speed.value in _SPEED:
+        out.append("- " + _SPEED[p.speed.value])
     if p.focus:
         out.append("- Prefer these coins when setups are comparable: " + ", ".join(p.focus))
     if p.avoid:

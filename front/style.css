@@ -367,3 +367,15 @@ button, input { font: inherit; color: inherit; }
 .ctl__meaning { margin: 0 0 6px; padding-left: 202px; }
 @media (max-width: 640px) { .ctl__meaning { padding-left: 0; } }
 .ctl .chips { flex-wrap: wrap; }
+/* Coins table: fixed columns so the Buy button always stays inside the panel; the name may wrap. */
+.table--coins { table-layout: fixed; }
+.table--coins th:nth-child(2) { width: 30%; } .table--coins th:nth-child(3) { width: 26%; }
+.table--coins th:nth-child(4) { width: 62px; }
+.table--coins td { overflow-wrap: anywhere; }
+.table--coins .who { display: flex; max-width: 100%; white-space: normal; }
+.who__text { display: grid; min-width: 0; line-height: 1.15; }
+.who__text small { margin-left: 0; }
+.table--coins td.num { white-space: normal; }
+.table--coins .cell--line { width: auto; }
+.table--coins .cell--line .spark { display: block; width: 100%; height: 30px; margin: 0 0 2px; }
+.table--coins .cell--line b { display: block; white-space: nowrap; }
