@@ -361,3 +361,9 @@ button, input { font: inherit; color: inherit; }
 @media (max-width: 640px) {
   .ctl__row, .ctl__row:has(.chips), .ctl__row:has(select) { grid-template-columns: 1fr; gap: 4px; }
 }
+/* Form fields in the light panels: the page's dark color-scheme would otherwise make them dark. */
+.dialog input, .dialog select, .dialog textarea { color-scheme: light; background: #fff; color: var(--ink); }
+.dialog option { background: #fff; color: var(--ink); }
+.ctl__meaning { margin: 0 0 6px; padding-left: 202px; }
+@media (max-width: 640px) { .ctl__meaning { padding-left: 0; } }
+.ctl .chips { flex-wrap: wrap; }

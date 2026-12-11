@@ -132,9 +132,13 @@ Risk rules (enforced in code)
 
 
 _APPETITE = {
+    "very_cautious": "Protect the money first: buy only the strongest setups, keep orders small (about a quarter "
+                     "of the per-trade limit), put stops close to the entry, and stay in cash when in doubt.",
     "cautious": "Take less risk: fewer trades with strong conviction, order sizes well under the limit, "
                 "stops closer to the entry.",
     "bold": "Take more risk: order sizes up to the limits, and setups with less certainty are acceptable.",
+    "very_bold": "Take a lot of risk: use the full per-trade limit on good setups, and speculative setups and "
+                 "volatile coins are acceptable.",
 }
 _ACTIVITY = {
     "rarely": "Trade rarely: only clear setups; holding cash is fine.",

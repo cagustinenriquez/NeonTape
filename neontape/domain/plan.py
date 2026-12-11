@@ -50,9 +50,11 @@ class ExitMethod(StrEnum):
 
 
 class RiskAppetite(StrEnum):
+    VERY_CAUTIOUS = "very_cautious"
     CAUTIOUS = "cautious"
     BALANCED = "balanced"
     BOLD = "bold"
+    VERY_BOLD = "very_bold"
 
 
 class Activity(StrEnum):
