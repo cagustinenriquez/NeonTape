@@ -28,8 +28,20 @@ const GROUPS = [
   ]],
 ];
 const HOURS = new Set(['min_hold', 'max_hold']);
-const APPETITE = [['cautious', 'Cautious'], ['balanced', 'Balanced'], ['bold', 'Bold']];
+const APPETITE = [['very_cautious', 'Very cautious'], ['cautious', 'Cautious'], ['balanced', 'Balanced'],
+                  ['bold', 'Bold'], ['very_bold', 'Very bold']];
 const ACTIVITY = [['rarely', 'Rarely'], ['normal', 'Normal'], ['actively', 'Actively']];
+// What the AI is told for each choice (the same words as adapters/ai/prompt.py). The risk limits always apply.
+const MEANING = {
+  very_cautious: 'The AI is told: protect the money first, only the strongest setups, small orders (about a quarter of the limit), close stops, and cash when in doubt.',
+  cautious: 'The AI is told: take less risk, fewer trades with strong conviction, orders well under the limit, stops closer to the entry.',
+  balanced: 'No extra instruction: the AI follows the plan as it is.',
+  bold: 'The AI is told: take more risk, orders up to the limits, and less certain setups are acceptable. The risk limits still apply.',
+  very_bold: 'The AI is told: take a lot of risk, the full per-trade limit on good setups, and speculative setups and volatile coins are acceptable. The risk limits still apply.',
+  rarely: 'The AI is told: trade only clear setups; holding cash is fine.',
+  normal: 'No extra instruction about how often to trade.',
+  actively: 'The AI is told: act on reasonable setups instead of waiting for perfect ones.',
+};
 
 // The server's values -> what the form shows (hours instead of seconds, text for numbers).
 function toDraft(c) {
@@ -59,7 +71,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const ControlsPanel = {
   props: { controls: Object, coins: Array, quote: String },
   emits: ['close', 'submit'],
-  data() { return { draft: toDraft(this.controls.current), GROUPS, CANDLES, APPETITE, ACTIVITY }; },
+  data() { return { draft: toDraft(this.controls.current), GROUPS, CANDLES, APPETITE, ACTIVITY, MEANING }; },
   computed: {
     base() { return toDraft(this.controls.current); },
     // What Apply would change, in words.
@@ -118,11 +130,13 @@ export const ControlsPanel = {
             <span class="chips"><button v-for="[v, l] in APPETITE" :key="v" type="button" class="btn btn--tiny"
               :class="{ chosen: draft.preferences.risk_appetite === v }" @click="draft.preferences.risk_appetite = v">{{ l }}</button></span>
           </div>
+          <p class="hint ctl__meaning">{{ MEANING[draft.preferences.risk_appetite] }}</p>
           <div class="ctl__row">
             <span class="ctl__label">Trades</span>
             <span class="chips"><button v-for="[v, l] in ACTIVITY" :key="v" type="button" class="btn btn--tiny"
               :class="{ chosen: draft.preferences.activity === v }" @click="draft.preferences.activity = v">{{ l }}</button></span>
           </div>
+          <p class="hint ctl__meaning">{{ MEANING[draft.preferences.activity] }}</p>
           <p class="ctl__label">Coins <small>click: ★ focus → ⛔ avoid (the AI can't buy it) → no preference</small></p>
           <p class="ctl__coins">
             <button v-for="c in coins" :key="c.symbol" type="button" class="coinchip" :class="stance(c.symbol)"
