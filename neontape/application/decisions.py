@@ -7,6 +7,7 @@ trigger, response, outcome, tokens and cost (AGENTS.md rule 9).
 """
 import json
 import logging
+from collections import deque
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -28,6 +29,7 @@ log = logging.getLogger(__name__)
 
 TICK_SECONDS = 1
 MEMORY_DECISIONS = 5        # past decisions shown to the AI
+HISTORY_REVIEWS = 20        # recent reviews kept in memory for dashboards (D29)
 JOURNAL_MAX_CHARS = 2000
 
 
@@ -58,6 +60,7 @@ class DecisionCycle:
         self._failed = self._executed = self._rejected = self._holds = 0
         self._usage = AIUsage()
         self.last: DecisionRecord | None = None
+        self.history: deque[DecisionRecord] = deque(maxlen=HISTORY_REVIEWS)     # for dashboards (D29)
         self._budget_note_day = ""
         self._day = repo.get_state("ai_day") or ""
         self._cost_today = Decimal(repo.get_state("ai_cost_day") or "0")
@@ -159,6 +162,7 @@ class DecisionCycle:
                 error=result.error, usage=result.usage, cost_usd=result.cost_usd, latency_ms=result.latency_ms)
             self._repo.save_decision(record)
             self.last, self.reviews, self._model = record, self.reviews + 1, result.model
+            self.history.append(record)
             self._failed += result.decision is None
             u0 = self._usage
             self._usage = AIUsage(u0.input_tokens + result.usage.input_tokens,

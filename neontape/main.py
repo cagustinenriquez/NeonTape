@@ -234,6 +234,9 @@ def _log_universe(u: Universe) -> None:
                  r.min_notional.normalize(), r.quote_asset)
 
 
+FRONT_DIR = Path(__file__).resolve().parent.parent / "front"     # the web dashboard page (D29)
+
+
 class SetupError(Exception):
     pass
 
@@ -275,6 +278,11 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
     from neontape.adapters.market.mock import MockMarket
     from neontape.adapters.storage.sqlite import SqliteRepository
     from neontape.adapters.ui.terminal import TerminalCommands
+    if cfg.ui.web:
+        try:
+            from neontape.adapters.ui.web import WebDashboard, WebSetupError
+        except ImportError:
+            raise SetupError('the web dashboard needs FastAPI and uvicorn: pip install -e ".[web]"') from None
 
     plan = cfg.plan
     quote, source = plan.account.quote_asset, plan.universe.source
@@ -303,6 +311,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
 
     loop = asyncio.get_running_loop()
     terminal: TerminalCommands | None = None
+    web: WebDashboard | None = None
     tasks: list[asyncio.Task[None]] = []
     try:
         account, open_orders = _open_account(repo, cfg, clock.now_ms())
@@ -323,7 +332,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         trading = TradingService(account, open_orders, broker, repo, state, lambda s: service.symbol_rules.get(s),
                                  fees, clock, risk, plan.strategy)
         service.listeners.append(trading.on_market_event)
-        app = PaperTradingApp(plan, trading, repo, clock)
+        app = PaperTradingApp(plan, trading, repo, clock, state)
         if maker is not None:
             app.ai = DecisionCycle(plan, trading, maker, SnapshotBuilder(plan, trading, market.feed, clock), repo,
                                    clock, universe.symbols, start_equity=lambda: app.start_equity)
@@ -338,12 +347,19 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         if cfg.ui.terminal:
             terminal = TerminalCommands(app)
             terminal.attach(loop)
+        if cfg.ui.web:
+            web = WebDashboard(app, plan, FRONT_DIR, cfg.ui.web_port)
+            try:
+                await web.start()
+            except WebSetupError as e:
+                web = None
+                raise SetupError(str(e)) from None
         tasks += [
             asyncio.create_task(_report_status(state, service, app), name="status"),
             asyncio.create_task(keep_universe_fresh(universe_service, service, clock,
                                                     plan.universe.refresh.total_seconds(),
                                                     held=trading.held_symbols,
-                                                    on_change=app.ai.set_tradable if app.ai else None),
+                                                    on_change=app.set_tradable),
                                 name="universe-refresh"),
             asyncio.create_task(app.watch(), name="watch"),
         ]
@@ -370,8 +386,12 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         if terminal is not None:
             terminal.detach()
             terminal = None
+        if web is not None:
+            web.stop_commands()
         report = await app.finish()
         print("\n" + format_report(report), flush=True)
+        if web is not None:
+            await web.publish_final(report)
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(sig)
@@ -380,6 +400,8 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if web is not None:
+            await web.close()
         await market.aclose()
         closer = getattr(maker, "aclose", None)
         if closer is not None:

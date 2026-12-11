@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Protocol
 
+from neontape.domain.dashboard import Dashboard
 from neontape.domain.decision import AIStatus
 from neontape.domain.report import PositionLine, SessionReport
 from neontape.domain.risk import Level, RiskStatus
@@ -53,3 +54,7 @@ class TradingApp(Protocol):
         ...
 
     def stop(self, reason: str) -> None: ...
+
+    def dashboard(self) -> Dashboard:
+        """What a live dashboard shows besides the calls above (DESIGN.md 12.2)."""
+        ...

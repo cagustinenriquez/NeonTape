@@ -16,6 +16,7 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 - Paper trading: `domain/trading.py` (orders, fills, fees, filters), `domain/account.py`, `domain/report.py`, `application/trading.py`, `application/app.py` (session, `TradingApp` port), `application/report.py` (`SessionTracker`, `format_report`), `adapters/broker/paper.py`, `adapters/storage/sqlite.py`, `adapters/ui/terminal.py`.
 - Risk: `domain/risk.py` (the rules as pure functions, exit levels, trailing stop), `application/risk.py` (`RiskManager`: peak equity, daily limit, kill switch, order rate); `TradingService` runs the checks and the engine exits.
 - AI: `domain/decision.py` (snapshot, actions, parsing, cost), `domain/indicators.py`, `application/snapshot.py`, `application/decisions.py` (`DecisionCycle`: triggers, budget, validation, execution, decision log), `adapters/ai/prompt.py` (shared prompt and schema), `adapters/ai/claude.py`, `adapters/ai/openrouter.py`, `adapters/ai/rule_based.py`.
+- Web dashboard (M6, D29): the page is `front/` (Vue, included; no build step), the server is `adapters/ui/web.py` (FastAPI + uvicorn, 127.0.0.1 only, API in DESIGN.md 12.2); `TradingApp.dashboard()` and `domain/dashboard.py` give it what the terminal didn't need.
 - Milestone status: DESIGN.md, section 13.
 - There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 
@@ -46,7 +47,7 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 ```bash
 # setup
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"            # later: add ",web" for the web dashboard
+pip install -e ".[dev,web]"        # ",web" adds FastAPI and uvicorn for the web dashboard
 cp plan.example.toml plan.toml     # plan.toml is git-ignored; edit it freely
 export OPENROUTER_API_KEY=...      # the default AI (OpenRouter); for Claude instead: ant auth login or ANTHROPIC_API_KEY
 
@@ -59,7 +60,7 @@ neontape run                                            # same as python -m neon
 python -m neontape run --plan plan.toml                 # live Binance data, UI chosen in plan.toml
 python -m neontape run --plan plan.toml --mock          # fake prices, no internet
 python -m neontape run --plan plan.toml --db data/test.db   # a separate paper account
-python -m neontape run --plan plan.toml --ui web        # web dashboard on localhost:8080
+python -m neontape run --plan plan.toml --ui web        # web dashboard on http://127.0.0.1:8080 (page in front/)
 python -m neontape run --plan plan.toml --duration 1h   # 15m | 30m | 1h | 6h | 8h | until-stopped (default)
 scripts/overnight.sh [8h] [options]                     # unattended: keeps the PC awake, logs to data/logs/
 ```
