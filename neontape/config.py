@@ -6,6 +6,7 @@ is optional and defaults to the values in DESIGN.md; unknown keys are errors,
 so typos don't silently fall back to a default. All problems are reported at
 once, each with the key it belongs to.
 """
+import dataclasses
 import re
 import tomllib
 from collections.abc import Callable
@@ -54,6 +55,7 @@ _SPAN_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelt
 class AIProvider(StrEnum):
     ANTHROPIC = "anthropic"     # Claude (costs money per review)
     OPENROUTER = "openrouter"   # any model on OpenRouter (costs money per review), D26
+    COUNCIL = "council"         # several models deliberate; a trade needs all of them (D34)
     RULE_BASED = "rule_based"   # simple built-in rules, free: tests the pipeline
     NONE = "none"               # no AI: manual trading only
 
@@ -69,6 +71,9 @@ KNOWN_PRICES: dict[str, tuple[str, str, str, str]] = {
 # has its own default model, used when [ai] model is left out or --ai switches provider.
 DEFAULT_PROVIDER = AIProvider.OPENROUTER
 DEFAULT_MODELS = {AIProvider.OPENROUTER: "deepseek/deepseek-v4.1-flash", AIProvider.ANTHROPIC: "claude-opus-5-5"}
+# The council (D34): the first member chairs (its details and journal are kept).
+DEFAULT_COUNCIL = ("anthropic:claude-opus-5-5", "openrouter:deepseek/deepseek-v4.1-flash")
+COUNCIL_SIZE = (2, 4)
 
 
 def model_fits(provider: AIProvider, model: str) -> bool:
@@ -98,6 +103,7 @@ class AIModelSettings:
     model: str
     effort: Effort
     price: ModelPrice | None        # None: unknown model without prices in [ai]
+    members: tuple["AIModelSettings", ...] = ()     # provider = council only (D34)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +230,30 @@ def _symbols(v: Any) -> tuple[str, ...]:
     if not isinstance(v, list) or not v or not all(isinstance(s, str) for s in v):
         raise TypeError('must be a non-empty list of strings, e.g. ["BTCUSDT", "ETHUSDT"]')
     return tuple(s.strip().upper() for s in v)
+
+
+def parse_council(v: Any) -> tuple[AIModelSettings, ...]:
+    """["anthropic:claude-opus-5-5", "openrouter:vendor/model", ...]; Anthropic
+    members need a known price, since a council's cost must be counted."""
+    if not isinstance(v, list) or not all(isinstance(m, str) for m in v):
+        raise TypeError('must be a list like ["anthropic:claude-opus-5-5", "openrouter:deepseek/deepseek-v4.1-flash"]')
+    lo, hi = COUNCIL_SIZE
+    if not lo <= len(v) <= hi:
+        raise ValueError(f"must have {lo} to {hi} members")
+    members = []
+    for m in v:
+        provider, _, model = m.strip().partition(":")
+        if provider not in (AIProvider.ANTHROPIC, AIProvider.OPENROUTER) or not model:
+            raise ValueError(f"{m!r}: each member is anthropic:<model> or openrouter:<vendor/model>")
+        p = AIProvider(provider)
+        if not model_fits(p, model):
+            raise ValueError(f"{m!r}: that model ID doesn't fit {provider}")
+        known = KNOWN_PRICES.get(model)
+        if p == AIProvider.ANTHROPIC and known is None:
+            raise ValueError(f"{m!r}: no known prices for this Claude model")
+        members.append(AIModelSettings(p, model, Effort.MEDIUM,
+                                       ModelPrice(*(Decimal(x) for x in known)) if known else None))
+    return tuple(members)
 
 
 def _duration(v: Any) -> timedelta | None:
@@ -376,7 +406,7 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
 
     s = r.section("ai")
     provider = s.get("provider", DEFAULT_PROVIDER.value, _enum(AIProvider))
-    model = s.get("model", DEFAULT_MODELS.get(provider, ""), _str)
+    model = s.get("model", DEFAULT_MODELS.get(provider, provider.value), _str)
     given = [s.get(k, None, lambda v: None if v is None else _decimal(v), lambda d: d is None or d >= 0, "0 or more")
              for k in PRICE_KEYS]
     price = None
@@ -386,11 +416,14 @@ def parse_config(data: dict[str, Any], source: str = "plan") -> AppConfig:
         r.problems.append("ai: give all four of " + ", ".join(PRICE_KEYS) + " or none")
     elif model in KNOWN_PRICES:
         price = ModelPrice(*(Decimal(x) for x in KNOWN_PRICES[model]))
+    effort = s.get("effort", "medium", _enum(Effort))
+    members = s.get("council", list(DEFAULT_COUNCIL), parse_council)
     ai = AIModelSettings(
         provider=provider,
         model=model,
-        effort=s.get("effort", "medium", _enum(Effort)),
+        effort=effort,
         price=price,
+        members=tuple(dataclasses.replace(m, effort=effort) for m in members),
     )
     ai_budget = AIBudget(
         max_cost_per_day_usd=s.get("max_cost_per_day_usd", "5", _decimal, lambda d: d >= 0, "0 or more"),

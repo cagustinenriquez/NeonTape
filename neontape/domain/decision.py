@@ -163,6 +163,7 @@ class Snapshot:
     journal: str
     quote_asset: str = "USDT"
     preferences: AIPreferences = AIPreferences()     # the user's wishes from the Controls panel (D31)
+    peer_answers: tuple[Decision, ...] = ()          # council round 2: the other members' answers (D34)
 
 
 @dataclass(frozen=True, slots=True)

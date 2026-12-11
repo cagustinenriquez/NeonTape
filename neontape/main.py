@@ -19,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from neontape.application.app import PaperTradingApp
+from neontape.application.council import CouncilDecisionMaker
 from neontape.application.decisions import DecisionCycle
 from neontape.application.market_data import MarketDataService
 from neontape.application.market_state import MarketState
@@ -28,7 +29,7 @@ from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
-    DEFAULT_MODELS, KNOWN_PRICES, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
+    DEFAULT_MODELS, KNOWN_PRICES, AIModelSettings, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
 from neontape.domain.decision import ModelPrice
@@ -94,6 +95,11 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         ai = cfg.ai
         provider = AIProvider(args.ai) if args.ai is not None else ai.provider
         model = args.model or ai.model
+        if provider == AIProvider.COUNCIL:
+            if args.model is not None:
+                raise SetupError("--model doesn't apply to the council; set its members with [ai] council "
+                                 "in plan.toml (see plan.example.toml)")
+            model = AIProvider.COUNCIL.value
         if args.model is None and not model_fits(provider, model):     # e.g. --ai anthropic with an OpenRouter plan
             model = DEFAULT_MODELS.get(provider, model)
         price = ai.price
@@ -152,6 +158,10 @@ def _describe_ai(cfg: AppConfig) -> str:
         return "none (manual trading only)"
     if ai.provider == AIProvider.RULE_BASED:
         return "rule_based (simple built-in rules, free; for testing the pipeline)"
+    if ai.provider == AIProvider.COUNCIL:
+        names = " + ".join(m.model for m in ai.members)
+        return (f"council of {names} (effort {ai.effort.value}; a trade needs all of them), budget "
+                f"{budget.max_cost_per_day_usd} USD/day, at least {budget.min_seconds_between_reviews} s between reviews")
     if ai.provider == AIProvider.OPENROUTER:
         return (f"{ai.model} via OpenRouter (effort {ai.effort.value}), budget {budget.max_cost_per_day_usd} "
                 f"USD/day, at least {budget.min_seconds_between_reviews} s between reviews")
@@ -162,7 +172,10 @@ def _describe_ai(cfg: AppConfig) -> str:
 async def _check_decision_maker(maker: DecisionMaker | None) -> None:
     from neontape.adapters.ai.claude import ClaudeDecisionMaker
     from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
-    if isinstance(maker, ClaudeDecisionMaker):
+    if isinstance(maker, CouncilDecisionMaker):
+        for m in maker.members:
+            await _check_decision_maker(m)
+    elif isinstance(maker, ClaudeDecisionMaker):
         try:
             log.info("AI: %s is ready", await maker.check())
         except Exception as e:
@@ -186,6 +199,12 @@ def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
     if ai.provider == AIProvider.RULE_BASED:
         from neontape.adapters.ai.rule_based import RuleBasedDecisionMaker
         return RuleBasedDecisionMaker()
+    if ai.provider == AIProvider.COUNCIL:
+        return CouncilDecisionMaker([_member(m) for m in ai.members])
+    return _member(ai)
+
+
+def _member(ai: AIModelSettings) -> DecisionMaker:
     if ai.provider == AIProvider.OPENROUTER:
         from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
         key = os.environ.get(OPENROUTER_KEY_ENV, "").strip()
