@@ -34,6 +34,7 @@ URLS: dict[Endpoint, tuple[str, str]] = {   # (REST, WebSocket)
 INVALID_SYMBOL = -1121
 # Public asset list used by binance.com's own website; the only public source of
 # tags such as "stablecoin" and "bStocks". Not an official API: used best effort.
+ASSET_LIST_SECONDS = 600
 ASSET_TAGS_URL = "https://www.binance.com/bapi/asset/v2/public/asset/asset/get-all-asset"
 
 
@@ -108,6 +109,7 @@ class BinanceExchangeRules:
         self._rest = rest
         self._tags_url = tags_url
         self._volumes: tuple[float, str, dict[str, Decimal]] | None = None
+        self._assets: tuple[float, list[dict[str, Any]]] | None = None
 
     async def quote_volumes_24h(self, quote_asset: str) -> dict[str, Decimal]:
         # The coin list and the volume filter both need this; fetch once per minute at most.
@@ -118,14 +120,30 @@ class BinanceExchangeRules:
         self._volumes = (time.monotonic(), quote_asset, volumes)
         return volumes
 
-    async def asset_tags(self) -> dict[str, frozenset[str]]:
+    async def _asset_list(self) -> list[dict[str, Any]]:
+        # Tags and names come from the same list; fetch it once per 10 minutes at most.
+        if self._assets and time.monotonic() - self._assets[0] < ASSET_LIST_SECONDS:
+            return self._assets[1]
         if self._tags_url is None:
-            return {}
+            return []
+        body = await self._rest.get(self._tags_url, {})
+        assets = [a for a in body["data"] if isinstance(a, dict) and isinstance(a.get("assetCode"), str)]
+        self._assets = (time.monotonic(), assets)
+        return assets
+
+    async def asset_tags(self) -> dict[str, frozenset[str]]:
         try:
-            body = await self._rest.get(self._tags_url, {})
-            return {a["assetCode"]: frozenset(a.get("tags") or ()) for a in body["data"]}
+            return {a["assetCode"]: frozenset(a.get("tags") or ()) for a in await self._asset_list()}
         except (MarketError, KeyError, TypeError) as e:
             log.warning("could not load Binance asset tags: %s", e)
+            return {}
+
+    async def asset_names(self) -> dict[str, str]:
+        try:
+            return {a["assetCode"]: name.strip() for a in await self._asset_list()
+                    if isinstance(name := a.get("assetName"), str) and name.strip()}
+        except (MarketError, KeyError, TypeError) as e:
+            log.warning("could not load Binance asset names: %s", e)
             return {}
 
     async def rules(self, symbols: Sequence[str]) -> dict[str, SymbolRules]:

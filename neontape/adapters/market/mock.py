@@ -17,6 +17,9 @@ START_PRICES = {"BTCUSDT": 50_000.0, "ETHUSDT": 1_500.0, "SOLUSDT": 90.0, "XRPUS
 MOCK_RANKING = ["USDC", "BTC", "ETH", "SOL", "XRP", "USD1", "NVDAB", "BNB", "DOGE", "ADA", "TRX",
                 "LINK", "AVAX", "SUI", "LTC", "DOT"]
 MOCK_TAGS = {"USDC": frozenset({"stablecoin"}), "USD1": frozenset({"stablecoin"}), "NVDAB": frozenset({"bStocks"})}
+MOCK_NAMES = {"BTC": "Bitcoin", "ETH": "Ethereum", "SOL": "Solana", "XRP": "XRP", "BNB": "BNB", "DOGE": "Dogecoin",
+              "ADA": "Cardano", "TRX": "TRON", "LINK": "Chainlink", "AVAX": "Avalanche", "SUI": "Sui",
+              "LTC": "Litecoin", "DOT": "Polkadot", "USDC": "USD Coin"}
 MINUTE_MS = 60_000
 
 
@@ -92,6 +95,9 @@ class MockExchangeRules:
 
     async def asset_tags(self) -> dict[str, frozenset[str]]:
         return dict(MOCK_TAGS)
+
+    async def asset_names(self) -> dict[str, str]:
+        return dict(MOCK_NAMES)
 
     async def rules(self, symbols: Sequence[str]) -> dict[str, SymbolRules]:
         return {s: SymbolRules(s, s.removesuffix(self._quote), self._quote, True,

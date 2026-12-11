@@ -1,4 +1,5 @@
 // How the dashboard shows numbers, coins and times.
+import { reactive } from 'vue';
 
 const digits = (max) => ({ maximumFractionDigits: max });
 
@@ -14,6 +15,12 @@ export const pct = (v, d = 2) => (v == null ? '–' : (v > 0 ? '+' : '') + num(v
 
 /** "BTCUSDT" -> "BTC" when the quote asset is USDT. */
 export const coin = (symbol, quote) => (quote && symbol.endsWith(quote) ? symbol.slice(0, -quote.length) : symbol);
+
+// Full coin names ("Bitcoin") by symbol, from the coins the run tracks (D30).
+const names = reactive({});
+export const setNames = (coins) => coins.forEach((c) => { if (c.name) names[c.symbol] = c.name; });
+/** "BTCUSDT" -> "Bitcoin"; the short ticker when the name is not known. */
+export const coinName = (symbol, quote) => names[symbol] || coin(symbol, quote);
 
 export const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString('en-GB', { hour12: false }) : '–');
 export const stamp = (ms) => (ms ? new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '–');

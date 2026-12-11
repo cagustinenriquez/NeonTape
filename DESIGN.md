@@ -392,6 +392,7 @@ python -m neontape run --plan plan.toml --duration 15m
   | `/api/cancel`, `/api/cancel-all` | `order_id` / none | cancel orders |
   | `/api/review`, `/api/resume`, `/api/stop` | none | ask the AI, clear the kill switch, end the run |
 
+- **Coin names:** the page shows each coin's full name ("Bitcoin") with its ticker (`BTC`) beside it (D30). Commands, the terminal, the report and the AI keep using tickers.
 - **Numbers** go out as JSON numbers (floats, for display only). Numbers coming in are read as text and converted to `Decimal`; anything not a finite positive number is refused before it reaches the port.
 
 ## 13. Milestones
@@ -455,6 +456,7 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D27 | 2026-12-09 | The default decision maker is **OpenRouter with `deepseek/deepseek-v4.1-flash`** (the user's choice: the cheapest of the options, about 0.002 USD per review, estimated), replacing the default of D10. Each provider has its own default model (Claude: `claude-opus-5-5`), used when `[ai] model` is left out or when `--ai` switches to a provider the plan's model doesn't fit. |
 | D28 | 2026-12-11 | The **price-move trigger** (5.1) counts only coins the account holds. In an 8-hour run, 44 of 52 reviews came from one volatile coin nobody held (EDENUSDT moving ±3 %), and the AI rejected it every time; those reviews can delay useful ones through `min_seconds_between_reviews`. Coins not held are still reviewed at every review-candle close. Considered: a threshold scaled to each coin's volatility, and one move trigger per coin per candle. |
 | D29 | 2026-12-11 | M6 details (web dashboard, section 12.2). The page is the user's `front/` folder; the server is FastAPI and uvicorn in the trading process (optional extra `web`), bound to 127.0.0.1, with the API in 12.2. **Port changed:** `TradingApp` gained `dashboard()`, which returns what the terminal port did not have (domain type `Dashboard` in `domain/dashboard.py`): the run status (times, feed), the coins (last price, bid, ask, spread, the last 60 one-minute closes, buyable or sell-only), this session's fills and its recent AI reviews, and the last 5 minutes of equity. `DecisionCycle` keeps its last 20 reviews in memory for it. |
+| D30 | 2026-12-11 | **Full coin names on the dashboard** (the user's request: easier to read than tickers). The names come from Binance's public asset list (`assetName`), the same unofficial list used for the stablecoin and stock tags (D20); the adapter fetches it once for both, at most every 10 minutes. **Port changed:** `ExchangeRulesProvider` gained `asset_names()`, best effort (`{}` when the list can't be loaded; the ticker is shown instead). `CoinTicker` gained `name`. Display only: orders, commands, the terminal, the report and the AI keep using symbols. |
 
 ## 15. Open questions
 

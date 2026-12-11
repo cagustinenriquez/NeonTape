@@ -1,5 +1,5 @@
 // The session report: result after fees and AI cost, against the do-nothing baselines.
-import { coin, num, pct, price, qty, signed, stamp, tone } from '../format.js';
+import { coin, coinName, num, pct, price, qty, signed, stamp, tone } from '../format.js';
 import { Spark } from './spark.js';
 
 export const ReportPanel = {
@@ -21,7 +21,7 @@ export const ReportPanel = {
     bar(half) {          // from the middle (0 %) outwards: gains to the right, losses to the left
       return half >= 0 ? { left: '50%', width: `${half}%` } : { left: `${50 + half}%`, width: `${-half}%` };
     },
-    coin: (s) => coin(s, ''), num, pct, price, qty, signed, stamp, tone,
+    coin: (s) => coin(s, ''), name: (s) => coinName(s, ''), num, pct, price, qty, signed, stamp, tone,
   },
   template: `
     <section class="panel span-7" data-accent="cyan">
@@ -93,7 +93,7 @@ export const ReportPanel = {
         <summary>By coin</summary>
         <table class="table">
           <tbody><tr v-for="c in report.coins" :key="c.symbol">
-            <td>{{ c.symbol }}</td><td>{{ c.buys }} buys, {{ c.sells }} sells</td>
+            <td>{{ name(c.symbol) }}</td><td>{{ c.buys }} buys, {{ c.sells }} sells</td>
             <td>realized {{ signed(c.realized) }}</td><td>fees {{ num(c.fees) }}</td>
           </tr></tbody>
         </table>

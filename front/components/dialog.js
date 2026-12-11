@@ -1,5 +1,5 @@
 // Buy, sell or move a position's levels: one form, checked by the server.
-import { num, price, qty } from '../format.js';
+import { coinName, num, price, qty } from '../format.js';
 
 export const TradeDialog = {
   props: { task: Object, position: Object, ticker: Object, limits: Object, strategy: Object, account: Object, quote: String },
@@ -18,7 +18,7 @@ export const TradeDialog = {
   computed: {
     coin() { return this.position ? this.position.symbol : this.task.symbol; },
     title() {
-      const name = this.coin;
+      const name = coinName(this.coin, this.quote);
       return { buy: `Buy ${name}`, sell: `Sell ${name}`, levels: `Move levels · ${name}` }[this.task.mode];
     },
     maxOrder() { return Number(this.account.equity || 0) * Number(this.limits.max_trade_pct || 0) / 100; },

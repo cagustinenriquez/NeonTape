@@ -1,5 +1,5 @@
 // The streamed coins: price line, last price and a Buy button.
-import { coin, hue, num, pct, price, tone } from '../format.js';
+import { coin, coinName, hue, num, pct, price, tone } from '../format.js';
 import { Spark } from './spark.js';
 
 export const Market = {
@@ -13,7 +13,7 @@ export const Market = {
       return v.length > 1 ? ((v[v.length - 1] / v[0]) - 1) * 100 : null;
     };
     return { change, losing: (c) => change(c) !== null && change(c) < 0,
-             coin: (s) => coin(s, props.quote), hue, num, pct, price, tone };
+             coin: (s) => coin(s, props.quote), name: (s) => coinName(s, props.quote), hue, num, pct, price, tone };
   },
   template: `
     <section class="panel span-5" data-accent="cyan">
@@ -24,7 +24,7 @@ export const Market = {
           <tr v-for="c in coins" :key="c.symbol">
             <td>
               <span class="who"><i class="avatar avatar--sm" :style="{ '--hue': hue(c.symbol) }">{{ coin(c.symbol) }}</i>
-              <span>{{ c.symbol }}<em v-if="!c.tradable" class="mini">sell only</em></span></span>
+              <span><b>{{ name(c.symbol) }}</b> <small>{{ coin(c.symbol) }}</small><em v-if="!c.tradable" class="mini">sell only</em></span></span>
             </td>
             <td class="cell--line">
               <Spark :values="c.closes" :down="losing(c)"/>
