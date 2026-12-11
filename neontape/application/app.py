@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Collection
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from neontape.application.decisions import DecisionCycle
@@ -16,6 +17,8 @@ from neontape.application.market_state import MarketState
 from neontape.application.report import SessionTracker, format_report
 from neontape.application.trading import TradingService
 from neontape.domain.account import Position
+from neontape.domain.controls import (ControlChange, Controls, ControlsRejected, ControlsView, apply_controls,
+                                      control_problems, controls_of, describe_changes)
 from neontape.domain.dashboard import CoinTicker, Dashboard, RunStatus
 from neontape.domain.decision import AIStatus
 from neontape.domain.plan import Benchmark, KillSwitchAction, OnEnd, Plan
@@ -25,6 +28,10 @@ from neontape.domain.trading import Fill, Order, Origin
 from neontape.ports.outbound import Clock, Repository
 
 log = logging.getLogger(__name__)
+
+
+def _utc_clock(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%H:%M UTC")
 
 EQUITY_SNAPSHOT_SECONDS = 60
 WATCH_SECONDS = 5
@@ -49,6 +56,8 @@ class PaperTradingApp:
         self.tradable: tuple[str, ...] = ()
         self.ends_at_ms: int | None = None
         self._names: dict[str, str] = {}
+        self._plan_controls = controls_of(plan)     # what Reset to plan goes back to
+        self._changes: list[ControlChange] = []
         self._session_id = 0
         self.ai: DecisionCycle | None = None
         self.stopped = asyncio.Event()
@@ -231,7 +240,31 @@ class PaperTradingApp:
             fees_due=self._trading.exit_fees_due(), trades=t.trades(), coins=t.coin_lines(),
             curve=t.curve(now, equity) if t.started_ms else None, exits=dict(t.exits),
             risk_rejections=st.risk_rejections, risk_events=tuple(t.events),
-            ai=self.ai.report() if self.ai is not None else None)
+            ai=self.ai.report() if self.ai is not None else None,
+            setting_changes=tuple(f"{_utc_clock(c.time_ms)}  " + "; ".join(c.changes) for c in self._changes))
+
+    # --- Controls panel (DESIGN.md 12.3, D31) ------------------------------------
+    def controls(self) -> ControlsView:
+        return ControlsView(controls_of(self._plan), self._plan_controls, tuple(self._changes))
+
+    def update_controls(self, new: Controls) -> ControlsView:
+        problems = control_problems(new, self.quote_asset)
+        if problems:
+            raise ControlsRejected(problems)
+        changed = describe_changes(controls_of(self._plan), new)
+        if changed:
+            plan = apply_controls(self._plan, new)
+            self._plan = plan
+            self._trading.strategy = plan.strategy
+            self._trading.risk.settings = plan.risk
+            if self.ai is not None:
+                self.ai.set_plan(plan)
+            self._changes.append(ControlChange(self._clock.now_ms(), changed))
+            log.info("SETTINGS changed by the user: %s", "; ".join(changed))
+        return self.controls()
+
+    def reset_controls(self) -> ControlsView:
+        return self.update_controls(self._plan_controls)
 
     def dashboard(self) -> Dashboard:
         m, tradable = self._market, set(self.tradable)

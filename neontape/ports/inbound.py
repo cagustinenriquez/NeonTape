@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Protocol
 
+from neontape.domain.controls import Controls, ControlsView
 from neontape.domain.dashboard import Dashboard
 from neontape.domain.decision import AIStatus
 from neontape.domain.report import PositionLine, SessionReport
@@ -54,6 +55,18 @@ class TradingApp(Protocol):
         ...
 
     def stop(self, reason: str) -> None: ...
+
+    def controls(self) -> ControlsView:
+        """The settings the user may change during the run (DESIGN.md 12.3)."""
+        ...
+
+    def update_controls(self, new: Controls) -> ControlsView:
+        """Apply new settings from now on. Raises ControlsRejected and changes nothing if any value is wrong."""
+        ...
+
+    def reset_controls(self) -> ControlsView:
+        """Back to the values the run started with."""
+        ...
 
     def dashboard(self) -> Dashboard:
         """What a live dashboard shows besides the calls above (DESIGN.md 12.2)."""

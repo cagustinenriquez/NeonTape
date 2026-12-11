@@ -18,6 +18,8 @@ What's left after the MVP path (M2 → M3 → M4 → M5). [DESIGN.md](DESIGN.md)
 - [ ] Try the `ai_decides` exit method in a run (implemented with M3, D23, never exercised).
 - [ ] Live terminal dashboard (rest of M5).
 - [x] M6 web dashboard (D29): `--ui web`, page in `front/`, server in `adapters/ui/web.py`.
+- [x] Controls panel on the dashboard (D31): live AI preferences, risk limits, timing and budget for the current run.
+- [ ] A `controls` command in the terminal (the Controls panel is web-only for now).
 - [ ] M7 backtesting (history download, replay feed, simulated clock). Use `rule_based` for long backtests; LLM only on data after its training cutoff.
 - [ ] M8 council of decision makers.
 

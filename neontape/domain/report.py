@@ -127,6 +127,7 @@ class SessionReport:
     risk_rejections: int = 0
     risk_events: tuple[str, ...] = ()
     ai: AIReport | None = None
+    setting_changes: tuple[str, ...] = ()      # from the Controls panel, "HH:MM UTC  change; change" (D31)
 
     @property
     def result(self) -> Decimal:

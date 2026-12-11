@@ -10,6 +10,7 @@ import dataclasses
 import json
 import logging
 import socket
+from datetime import timedelta
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -21,7 +22,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from neontape.domain.plan import Plan
+from neontape.domain.controls import Controls, ControlsRejected
+from neontape.domain.plan import Activity, AIPreferences, Plan, RiskAppetite
 from neontape.domain.report import SessionReport
 from neontape.domain.risk import Level
 from neontape.domain.trading import Order, OrderRejected
@@ -53,6 +55,8 @@ def plain(value: Any) -> Any:
         return float(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, timedelta):
+        return int(value.total_seconds())
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
     if isinstance(value, dict):
@@ -85,7 +89,9 @@ def state_json(app: TradingApp, plan: Plan) -> dict[str, Any]:
     """Everything the page shows, in the shape front/app.js expects."""
     board = app.dashboard()
     cash, equity, positions = app.portfolio()
-    report, ai, strategy, risk = app.report(), app.ai_status(), plan.strategy, plan.risk
+    report, ai, strategy, controls = app.report(), app.ai_status(), plan.strategy, app.controls()
+    current = controls.current
+    limits = {**plain(plan.risk), **{k: plain(getattr(current, k)) for k in RISK_LIMITS}}
     decisions = [{"time_ms": d.time_ms, "trigger": d.trigger, "outcome": d.outcome, "error": d.error,
                   "cost_usd": float(d.cost_usd), "latency_ms": d.latency_ms} for d in board.decisions]
     return {
@@ -93,7 +99,7 @@ def state_json(app: TradingApp, plan: Plan) -> dict[str, Any]:
             **plain(board.run),
             "coins": plain(board.coins),
             "strategy": {"style": strategy.style.value, "take_profit_guidance": plain(strategy.take_profit_guidance)},
-            "risk": plain(risk),
+            "risk": limits,
         },
         "account": {"cash": float(cash), "equity": float(equity), "positions": plain(positions)},
         "orders": [order_json(o) for o in app.open_orders()],
@@ -105,6 +111,7 @@ def state_json(app: TradingApp, plan: Plan) -> dict[str, Any]:
                "cost_session": float(ai.cost_session), "budget_per_day": float(ai.budget_per_day)},
         "report": report_json(report),
         "equity_line": plain(board.equity_line),
+        "controls": plain(controls),
     }
 
 
@@ -125,6 +132,77 @@ def _decimal(body: dict[str, Any], key: str, required: bool = True) -> Decimal |
     if not d.is_finite() or d <= 0:
         raise BadRequest(f"{key} must be a number above 0")
     return d
+
+
+RISK_LIMITS = ("max_trade_pct", "max_position_pct", "min_cash_reserve_pct", "max_stop_loss_pct",
+               "max_orders_per_hour", "daily_loss_limit_pct", "max_drawdown_pct")
+
+
+def _number(v: Any, key: str) -> Decimal:
+    """Any finite number, read as text; the domain checks the bounds."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise BadRequest(f"{key} must be a number")
+    try:
+        d = Decimal(str(v).strip())
+    except InvalidOperation:
+        raise BadRequest(f"{key} must be a number") from None
+    if not d.is_finite():
+        raise BadRequest(f"{key} must be a number")
+    return d
+
+
+def _whole(v: Any, key: str) -> int:
+    d = _number(v, key)
+    if d != d.to_integral_value():
+        raise BadRequest(f"{key} must be a whole number")
+    return int(d)
+
+
+def _coins(v: Any, key: str) -> tuple[str, ...]:
+    if not isinstance(v, list) or not all(isinstance(s, str) for s in v):
+        raise BadRequest(f"{key} must be a list of coins")
+    return tuple(dict.fromkeys(s.strip().upper() for s in v if s.strip()))
+
+
+def controls_from(body: dict[str, Any], current: Controls) -> Controls:
+    """The values in the body over the current ones; what the body leaves out stays."""
+    changes: dict[str, Any] = {}
+    for key in ("max_trade_pct", "max_position_pct", "min_cash_reserve_pct", "max_stop_loss_pct",
+                "daily_loss_limit_pct", "max_drawdown_pct", "price_move_pct", "max_cost_per_day_usd"):
+        if key in body:
+            changes[key] = _number(body[key], key)
+    for key in ("max_orders_per_hour", "heartbeat_minutes", "min_seconds_between_reviews"):
+        if key in body:
+            changes[key] = _whole(body[key], key)
+    for key in ("min_hold", "max_hold"):                    # seconds
+        if key in body:
+            changes[key] = timedelta(seconds=_whole(body[key], key))
+    if "candle_close" in body:
+        if not isinstance(body["candle_close"], str):
+            raise BadRequest("candle_close must be text such as 1h")
+        changes["candle_close"] = body["candle_close"]
+    unknown = set(body) - set(changes) - {"preferences"}
+    if unknown:
+        raise BadRequest("unknown setting: " + ", ".join(sorted(unknown)))
+    prefs = body.get("preferences")
+    if prefs is not None:
+        if not isinstance(prefs, dict):
+            raise BadRequest("preferences must be an object")
+        p = current.preferences
+        try:
+            appetite = RiskAppetite(prefs.get("risk_appetite", p.risk_appetite.value))
+            activity = Activity(prefs.get("activity", p.activity.value))
+        except ValueError as e:
+            raise BadRequest(str(e)) from None
+        note = prefs.get("note", p.note)
+        if not isinstance(note, str):
+            raise BadRequest("note must be text")
+        changes["preferences"] = AIPreferences(
+            appetite, activity,
+            _coins(prefs["focus"], "focus") if "focus" in prefs else p.focus,
+            _coins(prefs["avoid"], "avoid") if "avoid" in prefs else p.avoid,
+            note.strip())
+    return dataclasses.replace(current, **changes)
 
 
 def _needed(body: dict[str, Any], key: str) -> Decimal:
@@ -246,7 +324,7 @@ class WebDashboard:
                     return JSONResponse(await handler(body))
                 except json.JSONDecodeError:
                     return JSONResponse({"error": "not valid JSON"}, 400)
-                except (BadRequest, OrderRejected) as e:
+                except (BadRequest, OrderRejected, ControlsRejected) as e:
                     return JSONResponse({"error": str(e)}, 400)
             api.add_api_route(path, endpoint, methods=["POST"])
 
@@ -283,13 +361,21 @@ class WebDashboard:
             app.resume()
             return {}
 
+        async def controls(b: dict[str, Any]) -> dict[str, Any]:
+            view = app.update_controls(controls_from(b, app.controls().current))
+            return {"controls": plain(view)}
+
+        async def controls_reset(b: dict[str, Any]) -> dict[str, Any]:
+            return {"controls": plain(app.reset_controls())}
+
         async def stop(b: dict[str, Any]) -> dict[str, Any]:
             app.stop("stopped from the dashboard")
             return {}
 
         for path, handler in (("/api/buy", buy), ("/api/sell", sell), ("/api/levels", levels),
                               ("/api/cancel", cancel), ("/api/cancel-all", cancel_all), ("/api/review", review),
-                              ("/api/resume", resume), ("/api/stop", stop)):
+                              ("/api/resume", resume), ("/api/stop", stop), ("/api/controls", controls),
+                              ("/api/controls/reset", controls_reset)):
             command(path, handler)
 
         @api.get("/api/stream")

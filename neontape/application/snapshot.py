@@ -31,6 +31,9 @@ class SnapshotBuilder:
         self._feed = feed
         self._clock = clock
 
+    def set_plan(self, plan: Plan) -> None:
+        self._plan = plan
+
     async def _history(self, symbol: str, interval: str) -> list[Candle]:
         try:
             return await self._feed.recent_candles(symbol, HISTORY_CANDLES, interval)
@@ -86,7 +89,8 @@ class SnapshotBuilder:
             daily_limit_hit=status.daily_limit_hit,
             orders_left_this_hour=max(0, status.max_orders_per_hour - status.orders_last_hour),
             positions=tuple(positions), orders=tuple(orders), coins=tuple(coins), overdue=tuple(overdue),
-            past=tuple(past), journal=journal, quote_asset=acct.quote_asset)
+            past=tuple(past), journal=journal, quote_asset=acct.quote_asset,
+            preferences=plan.preferences)
 
 
 def _ms(t: timedelta) -> int:

@@ -131,6 +131,36 @@ Risk rules (enforced in code)
 """
 
 
+_APPETITE = {
+    "cautious": "Take less risk: fewer trades with strong conviction, order sizes well under the limit, "
+                "stops closer to the entry.",
+    "bold": "Take more risk: order sizes up to the limits, and setups with less certainty are acceptable.",
+}
+_ACTIVITY = {
+    "rarely": "Trade rarely: only clear setups; holding cash is fine.",
+    "actively": "Trade more actively: act on reasonable setups instead of waiting for perfect ones.",
+}
+
+
+def preferences_text(s: Snapshot) -> list[str]:
+    """The user's wishes from the Controls panel (DESIGN.md 12.3). The risk rules still apply."""
+    p = s.preferences
+    if p.neutral:
+        return []
+    out = ["The user's preferences (follow them within the risk rules)"]
+    if p.risk_appetite.value in _APPETITE:
+        out.append("- " + _APPETITE[p.risk_appetite.value])
+    if p.activity.value in _ACTIVITY:
+        out.append("- " + _ACTIVITY[p.activity.value])
+    if p.focus:
+        out.append("- Prefer these coins when setups are comparable: " + ", ".join(p.focus))
+    if p.avoid:
+        out.append("- Do not buy: " + ", ".join(p.avoid) + " (such buys are rejected)")
+    if p.note:
+        out.append('- Note from the user: "' + " ".join(p.note.split()) + '"')
+    return out + [""]
+
+
 def render_snapshot(s: Snapshot) -> str:
     q = s.quote_asset
     out = [f"Time: {_t(s.time_ms)} UTC", "Triggers: " + "; ".join(s.triggers), ""]
@@ -144,6 +174,7 @@ def render_snapshot(s: Snapshot) -> str:
         + ("; KILL SWITCH ACTIVE: buys are rejected" if s.kill_switch else ""),
         "",
     ]
+    out += preferences_text(s)
     if s.positions:
         out.append("Positions")
         for p in s.positions:

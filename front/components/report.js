@@ -89,6 +89,10 @@ export const ReportPanel = {
           </p>
         </div>
       </div>
+      <details v-if="report.setting_changes && report.setting_changes.length" class="bycoin" open>
+        <summary>Settings changed ({{ report.setting_changes.length }})</summary>
+        <ul class="ctl__diff"><li v-for="c in report.setting_changes" :key="c">{{ c }}</li></ul>
+      </details>
       <details v-if="report.coins && report.coins.length" class="bycoin">
         <summary>By coin</summary>
         <table class="table">

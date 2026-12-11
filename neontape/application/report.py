@@ -229,6 +229,8 @@ def format_report(r: SessionReport) -> str:
     lines.append("Engine exits     " + (", ".join(f"{k} {n}" for k, n in r.exits.items()) or "none"))
     risk = [f"{r.risk_rejections} rejected"] + list(r.risk_events)
     lines.append("Risk check       " + "; ".join(risk))
+    for i, change in enumerate(r.setting_changes):
+        lines.append(f"{'Settings changed' if i == 0 else '':<17}{change}")
     for i, cl in enumerate(r.coins):
         lines.append(f"{'By coin' if i == 0 else '':<17}{cl.symbol:<10} {_count(cl.buys, 'buy')}, "
                      f"{_count(cl.sells, 'sell')}  "

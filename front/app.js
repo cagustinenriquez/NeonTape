@@ -1,6 +1,7 @@
 // NeonTape dashboard: one page that follows a paper-trading run (DESIGN.md 12).
 import { createApp, computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Brain } from './components/brain.js';
+import { ControlsPanel } from './components/controls.js';
 import { TradeDialog } from './components/dialog.js';
 import { Fills } from './components/fills.js';
 import { Hero } from './components/hero.js';
@@ -27,6 +28,7 @@ const BLANK = {
     ai: null, coins: [], exits: {}, risk_events: [], risk_rejections: 0, quote_asset: 'USDT',
   },
   equity_line: [],
+  controls: null,
 };
 
 // What to say when a command went through.
@@ -39,6 +41,8 @@ const DONE = {
   '/api/review': (d) => (d.requested ? 'The AI looks at the market at its next turn' : 'There is no AI in this run'),
   '/api/resume': () => 'Kill switch cleared. Buying can go on.',
   '/api/stop': () => 'The run is ending. The final report is on its way.',
+  '/api/controls': () => 'Settings applied. They count from now on.',
+  '/api/controls/reset': () => 'Settings are back to the plan.',
 };
 
 async function post(path, body) {
@@ -55,10 +59,10 @@ async function post(path, body) {
 }
 
 const App = {
-  components: { Brain, TradeDialog, Fills, Hero, Market, Orders, Positions, ReportPanel, RiskPanel },
+  components: { Brain, ControlsPanel, TradeDialog, Fills, Hero, Market, Orders, Positions, ReportPanel, RiskPanel },
   setup() {
     const state = ref(BLANK), final = ref(null), task = ref(null);
-    const link = ref('connecting'), arming = ref(false), toasts = reactive([]);
+    const link = ref('connecting'), arming = ref(false), toasts = reactive([]), panel = ref(false);
     let source, toastId = 0, disarm;
 
     function toast(text, kind = '') {
@@ -115,6 +119,9 @@ const App = {
     function submit(path, body) {
       run(path, body).then((data) => { if (data) task.value = null; });
     }
+    function applyControls(path, body) {
+      run(path, body).then((data) => { if (data) panel.value = false; });
+    }
     function cancel(id) {
       run(id === 'all' ? '/api/cancel-all' : '/api/cancel', id === 'all' ? undefined : { order_id: id });
     }
@@ -134,7 +141,7 @@ const App = {
 
     const s = computed(() => state.value);
     return {
-      state, task, toasts, arming, link, dismiss, submit, cancel, stop,
+      state, task, toasts, arming, link, panel, dismiss, submit, applyControls, cancel, stop,
       open: (mode, symbol) => { task.value = { mode, symbol }; },
       status: computed(() => s.value.status),
       report: computed(() => final.value || s.value.report),
@@ -171,6 +178,7 @@ const App = {
           <span v-if="status.started_ms" class="pill">up since {{ clock(status.started_ms) }}</span>
         </nav>
         <div class="bar__actions">
+          <button class="btn btn--violet" :disabled="!state.controls || !status.running" @click="panel = true">Controls</button>
           <button class="btn" :disabled="state.ai.maker === 'none' || state.ai.reviewing || !status.running" @click="submit('/api/review')">Ask for a review</button>
           <button v-if="state.risk.kill_switch && status.running" class="btn btn--yellow" @click="submit('/api/resume')">Resume buying</button>
           <button v-if="status.running" class="btn btn--stop" @click="stop">{{ arming ? 'Really stop?' : 'Stop the run' }}</button>
@@ -194,6 +202,11 @@ const App = {
         <TradeDialog v-if="task" :key="task.mode + task.symbol" :task="task" :position="positionOf(task.symbol)"
                      :ticker="tickerOf(task.symbol)" :limits="status.risk" :strategy="status.strategy"
                      :account="state.account" :quote="quote" @close="task = null" @submit="submit"/>
+      </Transition>
+
+      <Transition name="pop">
+        <ControlsPanel v-if="panel && state.controls" :controls="state.controls" :coins="status.coins" :quote="quote"
+                       @close="panel = false" @submit="applyControls"/>
       </Transition>
 
       <div class="toasts" aria-live="polite">
