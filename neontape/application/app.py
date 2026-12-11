@@ -48,6 +48,7 @@ class PaperTradingApp:
         self._equity_line: deque[tuple[int, Decimal]] = deque(maxlen=EQUITY_LINE_POINTS)
         self.tradable: tuple[str, ...] = ()
         self.ends_at_ms: int | None = None
+        self._names: dict[str, str] = {}
         self._session_id = 0
         self.ai: DecisionCycle | None = None
         self.stopped = asyncio.Event()
@@ -121,6 +122,15 @@ class PaperTradingApp:
         self.tradable = tuple(symbols)
         if self.ai is not None:
             self.ai.set_tradable(symbols)
+
+    def set_names(self, names: dict[str, str]) -> None:
+        """Full coin names per base asset, for display only (D30)."""
+        self._names = dict(names)
+
+    def coin_name(self, symbol: str) -> str:
+        rules = self._trading.rules(symbol)
+        base = rules.base_asset if rules else symbol.removesuffix(self.quote_asset)
+        return self._names.get(base) or base
 
     def _keep_fill(self, fill: Fill, pnl: Decimal) -> None:
         self._fills.append(fill)
@@ -232,7 +242,7 @@ class PaperTradingApp:
             live = m.open_candle(s)
             if live is not None:
                 closes = [*closes[1 - PRICE_LINE_CANDLES:], live.close]
-            coins.append(CoinTicker(s, s in tradable, t.price if t else (closes[-1] if closes else None),
+            coins.append(CoinTicker(s, self.coin_name(s), s in tradable, t.price if t else (closes[-1] if closes else None),
                                     q.bid if q else None, q.ask if q else None, q.spread_bps if q else None,
                                     tuple(closes)))
         run = RunStatus(not self.stopped.is_set(), self.stop_reason, self._clock.now_ms(), self._tracker.started_ms,

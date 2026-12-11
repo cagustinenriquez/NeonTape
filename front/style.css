@@ -145,6 +145,7 @@ button, input { font: inherit; color: inherit; }
 .avatar--ai { width: 38px; height: 38px; font-size: 12px; border-radius: 16px 16px 16px 4px;
   background: linear-gradient(135deg, var(--violet), var(--cyan)); }
 .who { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; white-space: nowrap; }
+.who small { margin-left: 4px; font: 600 12px var(--font); color: var(--ink-soft); }
 .mini { margin-left: 6px; padding: 0 7px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--yellow);
   font-size: 10px; font-weight: 800; text-transform: uppercase; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 6px 14px; font-size: 14px; }

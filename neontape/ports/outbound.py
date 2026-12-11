@@ -40,6 +40,11 @@ class ExchangeRulesProvider(Protocol):
         Best effort: returns {} if the exchange doesn't provide them."""
         ...
 
+    async def asset_names(self) -> dict[str, str]:
+        """Full name per base asset ("BTC" -> "Bitcoin"), for display (D30).
+        Best effort: returns {} if the exchange doesn't provide them."""
+        ...
+
 
 class CoinListProvider(Protocol):
     async def ranked_coins(self, limit: int) -> list[str]:

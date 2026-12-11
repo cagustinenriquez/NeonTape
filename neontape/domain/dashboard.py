@@ -20,6 +20,7 @@ class RunStatus:
 @dataclass(frozen=True, slots=True)
 class CoinTicker:
     symbol: str
+    name: str                           # "Bitcoin"; the base asset when the exchange gives no name (D30)
     tradable: bool                      # in the current universe; otherwise only held coins can be sold
     last: Decimal | None
     bid: Decimal | None

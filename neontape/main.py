@@ -333,6 +333,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
                                  fees, clock, risk, plan.strategy)
         service.listeners.append(trading.on_market_event)
         app = PaperTradingApp(plan, trading, repo, clock, state)
+        app.set_names(await market.rules.asset_names())     # display only; {} if unavailable
         if maker is not None:
             app.ai = DecisionCycle(plan, trading, maker, SnapshotBuilder(plan, trading, market.feed, clock), repo,
                                    clock, universe.symbols, start_equity=lambda: app.start_equity)

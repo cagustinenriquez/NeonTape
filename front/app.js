@@ -9,7 +9,7 @@ import { Orders } from './components/orders.js';
 import { Positions } from './components/positions.js';
 import { ReportPanel } from './components/report.js';
 import { RiskPanel } from './components/risk.js';
-import { clock, coin, price, qty, span } from './format.js';
+import { clock, coin, coinName, price, qty, setNames, span } from './format.js';
 
 // What the page shows before the first message from the run arrives.
 const BLANK = {
@@ -73,10 +73,11 @@ const App = {
 
     // Every message carries the whole state; what changed since the last one becomes a note.
     function onState(next) {
+      setNames(next.status.coins);
       const before = state.value;
       if (before !== BLANK) {
         next.fills.slice(before.fills.length).forEach((f) => toast(
-          `${f.side === 'buy' ? 'Bought' : 'Sold'} ${qty(f.quantity)} ${coin(f.symbol, next.report.quote_asset)} at ${price(f.price)}`,
+          `${f.side === 'buy' ? 'Bought' : 'Sold'} ${coinName(f.symbol, next.report.quote_asset)}: ${qty(f.quantity)} ${coin(f.symbol, next.report.quote_asset)} at ${price(f.price)}`,
           f.side === 'buy' ? 'good' : ''));
         const fresh = next.decisions.filter((d) => !before.decisions.some((old) => old.time_ms === d.time_ms));
         [...fresh].reverse().forEach((d) => toast(`AI: ${d.outcome.split('\n')[0]}`, d.error ? 'bad' : 'ai'));

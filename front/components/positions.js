@@ -1,12 +1,12 @@
 // What the account holds, with each position's exit levels.
-import { coin, hue, num, pct, price, qty, signed, stamp, tone } from '../format.js';
+import { coin, coinName, hue, num, pct, price, qty, signed, stamp, tone } from '../format.js';
 
 export const Positions = {
   props: { positions: Array, quote: String },
   emits: ['sell', 'levels'],
   setup(props) {
     const pnlPct = (p) => (p.value - p.unrealized > 0 ? (p.unrealized / (p.value - p.unrealized)) * 100 : 0);
-    return { pnlPct, coin: (s) => coin(s, props.quote), hue, num, pct, price, qty, signed, stamp, tone };
+    return { pnlPct, coin: (s) => coin(s, props.quote), name: (s) => coinName(s, props.quote), hue, num, pct, price, qty, signed, stamp, tone };
   },
   template: `
     <section class="panel span-7" data-accent="pink">
@@ -16,7 +16,7 @@ export const Positions = {
         <li v-for="p in positions" :key="p.symbol" class="pcard">
           <p class="pcard__id">
             <i class="avatar" :style="{ '--hue': hue(p.symbol) }">{{ coin(p.symbol) }}</i>
-            <b>{{ coin(p.symbol) }}</b><span>{{ p.symbol }}</span>
+            <b>{{ name(p.symbol) }}</b><span>{{ coin(p.symbol) }}</span>
             <strong class="pcard__pnl" :class="tone(p.unrealized)">{{ signed(p.unrealized) }}</strong>
           </p>
           <p class="pcard__value">{{ num(p.value) }} <small>{{ quote }} · {{ pct(pnlPct(p)) }}</small></p>
