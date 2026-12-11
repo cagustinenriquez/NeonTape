@@ -150,6 +150,7 @@ With `provider = "council"` several decision makers deliberate on each review; b
 - The combined answer goes through the usual validation and risk check. Another member's answer is untrusted AI output, shown to a model as data only.
 - One decision-log record per review: every member's answer in every round, the outcome, and the summed tokens and cost (all members). The daily AI budget covers the whole council.
 - Configuration: `[ai] council = ["anthropic:claude-opus-5-5", "openrouter:deepseek/deepseek-v4.1-flash"]` (2 to 4 members, `provider:model`), the shared `effort`; or `--ai council`. Each member needs its own credentials.
+- **Switching during a run (D35):** the Controls panel's *Who decides* row switches between the council and each of its models alone, at once, from the next review. The choices are built at startup; a model whose credentials don't work is left out (free checks, no tokens), and then the council isn't offered. Only the user switches, never the AI; each switch is listed in the report.
 
 ## 6. Simulated exchange (paper broker)
 
@@ -424,7 +425,7 @@ The dashboard has a **Controls** panel: sliders and fields that change part of t
 - **Checks:** the same bounds as `plan.toml` (section 10), including the rules across settings (`max_trade_pct` ≤ `max_position_pct`, `min_hold` < `max_hold`). Values may be looser or stricter than the plan. A rejected change changes nothing.
 - **Applying:** the panel sends all values at once with **Apply**, after showing what changes. **Reset to plan** restores the values the run started with. Changes last for this run only; `plan.toml` is never written.
 - **Record:** every applied change is logged and listed in the session report ("Settings changed"), so results under mixed settings can be read correctly.
-- **API:** `POST /api/controls` (any of the settings above; the rest stay) and `POST /api/controls/reset`; the `state` event carries the current values, the plan's values and the list of changes.
+- **API:** `POST /api/controls` (any of the settings above; the rest stay) , `POST /api/controls/reset` and `POST /api/ai {"choice": key}` (who decides, D35); the `state` event carries the current values, the plan's values and the list of changes.
 - The terminal has no controls command yet.
 
 ## 13. Milestones
@@ -493,6 +494,7 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D32 | 2026-12-11 | Risk appetite in the Controls panel has **five steps**: very cautious, cautious, balanced, bold, very bold (the user asked for two more). Each step other than balanced adds one sentence to the AI's instructions; none of them changes a risk limit. |
 | D33 | 2026-12-11 | **Speed** (the user's aim: as much profit as possible in as little time). Two parts. **Pace in the report:** the result spread evenly over the run, in % per hour and % per day (simple, not compounded), shown for runs of at least 1 hour, so runs of different lengths can be compared; it is not a forecast. **Speed preference** in the Controls panel: patient, normal (default), fast. Fast tells the AI that time matters (prefer setups that can reach their take-profit within hours, sell positions that aren't moving) and reminds it that every round trip pays fees; patient tells it not to trade just to be active. No risk limit changes; to sell sooner the user lowers `min_hold`. `AIPreferences` gained `speed`; `SessionReport` gained `hours`, `pct_per_hour` and `pct_per_day`. |
 | D34 | 2026-12-11 | **Council** (M8, section 5.8), the user's request: Claude Opus 5.5 and DeepSeek V4.1 Flash deliberate. The user chose **all members must agree** (any disagreement left after round 2 means no trade) and a **second round only on disagreement** (cheaper). It is a `DecisionMaker` built from other `DecisionMaker`s, so the port is unchanged. **Snapshot gained `peer_answers`** (the other members' round-1 decisions, shown in round 2). Cost: an Opus review with about 46k input tokens is about 0.15-0.25 USD, so a council review is about 100 times a DeepSeek review; the daily budget still caps it. |
+| D35 | 2026-12-11 | **Switch between one AI and the council during a run** (the user's request), in the Controls panel. The choices are the council and each member alone (plus the plan's model if it isn't a member), built at startup when their credentials work. **Port changed:** `TradingApp` gained `choose_ai(key)`; `ControlsView` gained `ai_choice` and `ai_choices` (`AIChoice`); `DecisionCycle` gained `set_maker`. Web: `POST /api/ai {"choice": key}`. |
 
 ## 15. Open questions
 

@@ -73,9 +73,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 export const ControlsPanel = {
   props: { controls: Object, coins: Array, quote: String },
-  emits: ['close', 'submit'],
+  emits: ['close', 'submit', 'choose'],
   data() { return { draft: toDraft(this.controls.current), GROUPS, CANDLES, APPETITE, ACTIVITY, SPEED, MEANING }; },
   computed: {
+    aiMeaning() {
+      const c = (this.controls.ai_choices || []).find((x) => x.key === this.controls.ai_choice);
+      if (!c) return '';
+      return c.key === 'council'
+        ? `${c.label}. They deliberate; a trade happens only if all of them propose it. Costs the sum of all models.`
+        : `${c.label}: one model decides.`;
+    },
     base() { return toDraft(this.controls.current); },
     // What Apply would change, in words.
     diff() {
@@ -129,6 +136,14 @@ export const ControlsPanel = {
 
         <section class="ctl" data-accent="violet">
           <h3>AI behaviour</h3>
+          <div v-if="controls.ai_choices && controls.ai_choices.length > 1" class="ctl__row">
+            <span class="ctl__label">Who decides</span>
+            <span class="chips"><button v-for="c in controls.ai_choices" :key="c.key" type="button" class="btn btn--tiny"
+              :class="{ chosen: controls.ai_choice === c.key }" :title="c.label"
+              @click="$emit('choose', c.key)">{{ c.key === 'council' ? 'Council' : c.key.split('/').pop() }}</button></span>
+          </div>
+          <p v-if="controls.ai_choices && controls.ai_choices.length > 1" class="hint ctl__meaning">
+            {{ aiMeaning }} Switches at once (no Apply); a review under way finishes first.</p>
           <div class="ctl__row">
             <span class="ctl__label">Risk appetite</span>
             <span class="chips"><button v-for="[v, l] in APPETITE" :key="v" type="button" class="btn btn--tiny"

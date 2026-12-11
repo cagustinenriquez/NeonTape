@@ -55,6 +55,16 @@ class ControlsView:
     current: Controls
     plan: Controls                      # the values the run started with (Reset to plan)
     changes: tuple[ControlChange, ...]  # oldest first
+    ai_choice: str = ""                 # who decides now: a choice's key (D35)
+    ai_choices: tuple["AIChoice", ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AIChoice:
+    """Who may decide (D35): the council, or one of its models alone. Built at
+    startup from what the credentials allow; only the user picks, never the AI."""
+    key: str                            # "council" or a model ID
+    label: str
 
 
 def controls_of(plan: Plan) -> Controls:

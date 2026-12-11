@@ -370,6 +370,12 @@ class WebDashboard:
         async def controls_reset(b: dict[str, Any]) -> dict[str, Any]:
             return {"controls": plain(app.reset_controls())}
 
+        async def choose_ai(b: dict[str, Any]) -> dict[str, Any]:
+            choice = b.get("choice")
+            if not isinstance(choice, str) or not 0 < len(choice) <= 100:
+                raise BadRequest("choice is missing or not valid")
+            return {"controls": plain(app.choose_ai(choice))}     # only offered keys are accepted
+
         async def stop(b: dict[str, Any]) -> dict[str, Any]:
             app.stop("stopped from the dashboard")
             return {}
@@ -377,7 +383,7 @@ class WebDashboard:
         for path, handler in (("/api/buy", buy), ("/api/sell", sell), ("/api/levels", levels),
                               ("/api/cancel", cancel), ("/api/cancel-all", cancel_all), ("/api/review", review),
                               ("/api/resume", resume), ("/api/stop", stop), ("/api/controls", controls),
-                              ("/api/controls/reset", controls_reset)):
+                              ("/api/controls/reset", controls_reset), ("/api/ai", choose_ai)):
             command(path, handler)
 
         @api.get("/api/stream")

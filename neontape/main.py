@@ -32,6 +32,7 @@ from neontape.config import (
     DEFAULT_MODELS, KNOWN_PRICES, AIModelSettings, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
+from neontape.domain.controls import AIChoice
 from neontape.domain.decision import ModelPrice
 from neontape.domain.market import MarketError
 from neontape.domain.plan import ApprovalMode, UniverseSource
@@ -204,6 +205,45 @@ def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
     return _member(ai)
 
 
+def _choice_key(cfg: AppConfig) -> str:
+    return AIProvider.COUNCIL.value if cfg.ai.provider == AIProvider.COUNCIL else cfg.ai.model
+
+
+async def _ai_choices(cfg: AppConfig, maker: DecisionMaker | None) -> list[tuple[AIChoice, DecisionMaker]]:
+    """Who the user may switch to during the run (D35): the council and each model
+    alone. Models other than the starting one are offered only if their
+    credentials work (free checks, no tokens); otherwise they're left out."""
+    ai = cfg.ai
+    if maker is None or ai.provider not in (AIProvider.ANTHROPIC, AIProvider.OPENROUTER, AIProvider.COUNCIL):
+        return []
+    singles: dict[str, DecisionMaker] = {}
+    if isinstance(maker, CouncilDecisionMaker):
+        singles = {m.model: d for m, d in zip(ai.members, maker.members)}
+    else:
+        singles[ai.model] = maker
+    missing = []
+    for m in ai.members:
+        if m.model in singles:
+            continue
+        try:
+            d = _member(dataclasses.replace(m, effort=ai.effort))
+            await _check_decision_maker(d)
+            singles[m.model] = d
+        except SetupError as e:
+            missing.append(f"{m.model}: {str(e).splitlines()[0]}")
+    if missing:
+        log.info("AI switch: the council is not offered (%s)", "; ".join(missing))
+    choices: list[tuple[AIChoice, DecisionMaker]] = []
+    if isinstance(maker, CouncilDecisionMaker):
+        choices.append((AIChoice(AIProvider.COUNCIL.value, "Council: " + " + ".join(singles)), maker))
+    elif not missing:
+        council = CouncilDecisionMaker([singles[m.model] for m in ai.members])
+        names = " + ".join(m.model for m in ai.members)
+        choices.append((AIChoice(AIProvider.COUNCIL.value, "Council: " + names), council))
+    choices += [(AIChoice(model, f"{model} alone"), d) for model, d in singles.items()]
+    return choices
+
+
 def _member(ai: AIModelSettings) -> DecisionMaker:
     if ai.provider == AIProvider.OPENROUTER:
         from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
@@ -307,6 +347,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
     quote, source = plan.account.quote_asset, plan.universe.source
     maker = _decision_maker(cfg)
     await _check_decision_maker(maker)
+    ai_choices = await _ai_choices(cfg, maker)
     clock = SystemClock()
     repo = SqliteRepository(db)
     market: BinanceMarket | MockMarket = MockMarket(quote) if mock else BinanceMarket(plan.market.endpoint)
@@ -357,6 +398,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
             app.ai = DecisionCycle(plan, trading, maker, SnapshotBuilder(plan, trading, market.feed, clock), repo,
                                    clock, universe.symbols, start_equity=lambda: app.start_equity)
             service.listeners.append(app.ai.on_market_event)
+            app.set_ai_choices(ai_choices, _choice_key(cfg))
 
         feed = asyncio.create_task(service.run(), name="market-feed")
         tasks.append(feed)
@@ -423,9 +465,11 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         if web is not None:
             await web.close()
         await market.aclose()
-        closer = getattr(maker, "aclose", None)
-        if closer is not None:
-            await closer()
+        leaves: list[DecisionMaker | None] = [m for _, m in ai_choices if not isinstance(m, CouncilDecisionMaker)]
+        for m in leaves or [maker]:
+            closer = getattr(m, "aclose", None)
+            if closer is not None:
+                await closer()
         repo.close()
 
 
