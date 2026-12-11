@@ -74,6 +74,12 @@ class DecisionCycle:
     def set_tradable(self, symbols: Collection[str]) -> None:
         self.tradable = tuple(symbols)
 
+    def set_plan(self, plan: Plan) -> None:
+        """The user changed settings in the Controls panel (D31): used from the next trigger on."""
+        self._plan = plan
+        self._tf_ms = interval_ms(plan.triggers.candle_close)
+        self._snapshots.set_plan(plan)
+
     def on_market_event(self, event: MarketEvent) -> None:
         if isinstance(event, Candle) and event.closed:
             boundary = event.close_time_ms + 1
@@ -237,6 +243,8 @@ class DecisionCycle:
         if a.type == ActionType.BUY:
             if symbol not in self.tradable:
                 raise OrderRejected(f"{symbol} is not in the coin list the AI may buy")
+            if symbol in self._plan.preferences.avoid:
+                raise OrderRejected(f"the user asked the AI not to buy {symbol}")
             if a.quote_amount is None or a.quote_amount <= 0:
                 raise OrderRejected("quote_amount_usd must be greater than 0")
             limit = self._limit(a)

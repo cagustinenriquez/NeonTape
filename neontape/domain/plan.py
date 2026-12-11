@@ -49,6 +49,18 @@ class ExitMethod(StrEnum):
     AI_DECIDES = "ai_decides"
 
 
+class RiskAppetite(StrEnum):
+    CAUTIOUS = "cautious"
+    BALANCED = "balanced"
+    BOLD = "bold"
+
+
+class Activity(StrEnum):
+    RARELY = "rarely"
+    NORMAL = "normal"
+    ACTIVELY = "actively"
+
+
 class Benchmark(StrEnum):
     BEAT_CASH = "beat_cash"
     BEAT_HOLD = "beat_hold"
@@ -142,6 +154,21 @@ class RunSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class AIPreferences:
+    """How the user wants the AI to trade (DESIGN.md 12.3). Guidance for the AI, except `avoid`,
+    which is enforced in code. Neutral by default; set from the Controls panel."""
+    risk_appetite: RiskAppetite = RiskAppetite.BALANCED
+    activity: Activity = Activity.NORMAL
+    focus: tuple[str, ...] = ()         # symbols to prefer
+    avoid: tuple[str, ...] = ()         # symbols the AI must not buy
+    note: str = ""
+
+    @property
+    def neutral(self) -> bool:
+        return self == AIPreferences()
+
+
+@dataclass(frozen=True, slots=True)
 class Plan:
     account: AccountSettings
     market: MarketSettings
@@ -154,3 +181,4 @@ class Plan:
     approval: ApprovalSettings
     risk: RiskSettings
     run: RunSettings
+    preferences: AIPreferences = AIPreferences()

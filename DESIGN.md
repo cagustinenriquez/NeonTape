@@ -395,6 +395,26 @@ python -m neontape run --plan plan.toml --duration 15m
 - **Coin names:** the page shows each coin's full name ("Bitcoin") with its ticker (`BTC`) beside it (D30). Commands, the terminal, the report and the AI keep using tickers.
 - **Numbers** go out as JSON numbers (floats, for display only). Numbers coming in are read as text and converted to `Decimal`; anything not a finite positive number is refused before it reaches the port.
 
+### 12.3 Controls (live settings, D31)
+
+The dashboard has a **Controls** panel: sliders and fields that change part of the plan while the run goes on. It is not the "manual" approval mode of section 5.5; that one is about approving trades.
+
+- **Who:** only the user, through the `TradingApp` port. The AI has no action that changes settings (AGENTS.md rule 6), and the risk rules stay enforced in code.
+- **What can be changed:**
+
+  | Group | Settings | Takes effect |
+  |---|---|---|
+  | AI behaviour | risk appetite (cautious, balanced, bold), activity (rarely, normal, actively), coins to focus on, coins to avoid, a note of at most 500 characters | at the next review: sent to the AI as the user's preferences; buys of avoided coins are rejected in code |
+  | Risk limits | `max_trade_pct`, `max_position_pct`, `min_cash_reserve_pct`, `max_stop_loss_pct`, `max_orders_per_hour`, `daily_loss_limit_pct`, `max_drawdown_pct` | at the next order and the next risk check |
+  | Timing | `candle_close`, `price_move_pct`, `heartbeat_minutes`, `min_seconds_between_reviews`, `min_hold`, `max_hold` | at the next trigger or review; a new `max_hold` applies to positions opened afterwards |
+  | AI budget | `max_cost_per_day_usd` | immediately |
+
+- **Checks:** the same bounds as `plan.toml` (section 10), including the rules across settings (`max_trade_pct` ≤ `max_position_pct`, `min_hold` < `max_hold`). Values may be looser or stricter than the plan. A rejected change changes nothing.
+- **Applying:** the panel sends all values at once with **Apply**, after showing what changes. **Reset to plan** restores the values the run started with. Changes last for this run only; `plan.toml` is never written.
+- **Record:** every applied change is logged and listed in the session report ("Settings changed"), so results under mixed settings can be read correctly.
+- **API:** `POST /api/controls` (any of the settings above; the rest stay) and `POST /api/controls/reset`; the `state` event carries the current values, the plan's values and the list of changes.
+- The terminal has no controls command yet.
+
 ## 13. Milestones
 
 | # | Milestone | Done when | Status |
@@ -457,6 +477,7 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D28 | 2026-12-11 | The **price-move trigger** (5.1) counts only coins the account holds. In an 8-hour run, 44 of 52 reviews came from one volatile coin nobody held (EDENUSDT moving ±3 %), and the AI rejected it every time; those reviews can delay useful ones through `min_seconds_between_reviews`. Coins not held are still reviewed at every review-candle close. Considered: a threshold scaled to each coin's volatility, and one move trigger per coin per candle. |
 | D29 | 2026-12-11 | M6 details (web dashboard, section 12.2). The page is the user's `front/` folder; the server is FastAPI and uvicorn in the trading process (optional extra `web`), bound to 127.0.0.1, with the API in 12.2. **Port changed:** `TradingApp` gained `dashboard()`, which returns what the terminal port did not have (domain type `Dashboard` in `domain/dashboard.py`): the run status (times, feed), the coins (last price, bid, ask, spread, the last 60 one-minute closes, buyable or sell-only), this session's fills and its recent AI reviews, and the last 5 minutes of equity. `DecisionCycle` keeps its last 20 reviews in memory for it. |
 | D30 | 2026-12-11 | **Full coin names on the dashboard** (the user's request: easier to read than tickers). The names come from Binance's public asset list (`assetName`), the same unofficial list used for the stablecoin and stock tags (D20); the adapter fetches it once for both, at most every 10 minutes. **Port changed:** `ExchangeRulesProvider` gained `asset_names()`, best effort (`{}` when the list can't be loaded; the ticker is shown instead). `CoinTicker` gained `name`. Display only: orders, commands, the terminal, the report and the AI keep using symbols. |
+| D31 | 2026-12-11 | **Controls panel** (section 12.3), the user's request: change AI behaviour, risk limits, timing and the AI budget during a run. The user chose all four groups, changes for this run only (never written to `plan.toml`), and limits that may be loosened as far as `plan.toml` itself allows. **Domain:** `Plan` gained `preferences` (`AIPreferences`: risk appetite, activity, focus, avoid, note; neutral by default, set only from the panel for now); `domain/controls.py` holds `Controls` (the adjustable values), their checks and the description of a change. Its bounds must match `config.py`. **Ports changed:** `TradingApp` gained `controls()`, `update_controls()` and `reset_controls()`. `Snapshot` gained `preferences`, shown to the AI as the user's preferences. `SessionReport` gained `setting_changes`. Running parts (risk manager, trading service, decision cycle, snapshot builder) receive the new plan when a change is applied. Name chosen to avoid confusion with manual approval (5.5). |
 
 ## 15. Open questions
 

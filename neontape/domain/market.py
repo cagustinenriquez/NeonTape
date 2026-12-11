@@ -10,6 +10,9 @@ from typing import TypeAlias
 _UNIT_MS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 
+BINANCE_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d")
+
+
 def interval_ms(interval: str) -> int:
     """Length of a Binance candle interval such as "15m", "1h" or "1d"."""
     return int(interval[:-1]) * _UNIT_MS[interval[-1]]

@@ -39,13 +39,13 @@ from neontape.domain.plan import (
     UniverseSettings,
     UniverseSource,
 )
+from neontape.domain.market import BINANCE_INTERVALS     # shared with domain/controls.py
 from neontape.domain.strategy import PRESETS
 
 T = TypeVar("T")
 E = TypeVar("E", bound=StrEnum)
 
 UNTIL_STOPPED = "until-stopped"
-BINANCE_INTERVALS = ("1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d")
 UI_NAMES = ("terminal", "web")
 _SPAN_RE = re.compile(r"^(\d+)([mhd])$")
 _SPAN_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1)}

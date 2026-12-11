@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Any
 
 from neontape.domain.market import Candle
-from neontape.domain.plan import GoalSettings, RiskSettings, StrategySettings
+from neontape.domain.plan import AIPreferences, GoalSettings, RiskSettings, StrategySettings
 
 MAX_ACTIONS = 10
 
@@ -162,6 +162,7 @@ class Snapshot:
     past: tuple[PastDecision, ...]
     journal: str
     quote_asset: str = "USDT"
+    preferences: AIPreferences = AIPreferences()     # the user's wishes from the Controls panel (D31)
 
 
 @dataclass(frozen=True, slots=True)

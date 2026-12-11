@@ -17,6 +17,7 @@ NeonTape is a **paper-trading simulator**. A user starts with X USD (simulated),
 - Risk: `domain/risk.py` (the rules as pure functions, exit levels, trailing stop), `application/risk.py` (`RiskManager`: peak equity, daily limit, kill switch, order rate); `TradingService` runs the checks and the engine exits.
 - AI: `domain/decision.py` (snapshot, actions, parsing, cost), `domain/indicators.py`, `application/snapshot.py`, `application/decisions.py` (`DecisionCycle`: triggers, budget, validation, execution, decision log), `adapters/ai/prompt.py` (shared prompt and schema), `adapters/ai/claude.py`, `adapters/ai/openrouter.py`, `adapters/ai/rule_based.py`.
 - Web dashboard (M6, D29): the page is `front/` (Vue, included; no build step), the server is `adapters/ui/web.py` (FastAPI + uvicorn, 127.0.0.1 only, API in DESIGN.md 12.2); `TradingApp.dashboard()` and `domain/dashboard.py` give it what the terminal didn't need.
+- Controls panel (D31): `domain/controls.py` (adjustable settings, bounds that must match `config.py`), `Plan.preferences` (`AIPreferences`), `TradingApp.controls/update_controls/reset_controls`; running parts get the new plan through `set_plan` or their settings attribute.
 - Milestone status: DESIGN.md, section 13.
 - There is no test suite yet; the user deferred tests and CI (D13). The type checker (mypy, strict) is the required check for now.
 
