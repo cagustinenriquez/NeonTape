@@ -17,7 +17,7 @@ from neontape.application.market_state import MarketState
 from neontape.application.report import SessionTracker, format_report
 from neontape.application.trading import TradingService
 from neontape.domain.account import Position
-from neontape.domain.controls import (ControlChange, Controls, ControlsRejected, ControlsView, apply_controls,
+from neontape.domain.controls import (AIChoice, ControlChange, Controls, ControlsRejected, ControlsView, apply_controls,
                                       control_problems, controls_of, describe_changes)
 from neontape.domain.dashboard import CoinTicker, Dashboard, RunStatus
 from neontape.domain.decision import AIStatus
@@ -25,7 +25,7 @@ from neontape.domain.plan import Benchmark, KillSwitchAction, OnEnd, Plan
 from neontape.domain.report import PositionLine, SessionReport
 from neontape.domain.risk import Level, RiskStatus
 from neontape.domain.trading import Fill, Order, Origin
-from neontape.ports.outbound import Clock, Repository
+from neontape.ports.outbound import Clock, DecisionMaker, Repository
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,9 @@ class PaperTradingApp:
         self._changes: list[ControlChange] = []
         self._session_id = 0
         self.ai: DecisionCycle | None = None
+        self._ai_makers: dict[str, DecisionMaker] = {}
+        self._ai_choices: tuple[AIChoice, ...] = ()
+        self._ai_choice = ""
         self.stopped = asyncio.Event()
         self.stop_reason = ""
 
@@ -245,7 +248,27 @@ class PaperTradingApp:
 
     # --- Controls panel (DESIGN.md 12.3, D31) ------------------------------------
     def controls(self) -> ControlsView:
-        return ControlsView(controls_of(self._plan), self._plan_controls, tuple(self._changes))
+        return ControlsView(controls_of(self._plan), self._plan_controls, tuple(self._changes),
+                            self._ai_choice, self._ai_choices)
+
+    def set_ai_choices(self, choices: list[tuple[AIChoice, DecisionMaker]], current: str) -> None:
+        """From the composition root: the makers the user may switch between (D35)."""
+        self._ai_choices = tuple(c for c, _ in choices)
+        self._ai_makers = {c.key: m for c, m in choices}
+        self._ai_choice = current
+
+    def choose_ai(self, key: str) -> ControlsView:
+        maker = self._ai_makers.get(key)
+        if maker is None or self.ai is None:
+            raise ControlsRejected([f"ai: {key!r} is not one of the choices"])
+        if key != self._ai_choice:
+            labels = {c.key: c.label for c in self._ai_choices}
+            change = f"AI {labels.get(self._ai_choice, self._ai_choice)} -> {labels[key]}"
+            self.ai.set_maker(maker)
+            self._ai_choice = key
+            self._changes.append(ControlChange(self._clock.now_ms(), (change,)))
+            log.info("SETTINGS changed by the user: %s", change)
+        return self.controls()
 
     def update_controls(self, new: Controls) -> ControlsView:
         problems = control_problems(new, self.quote_asset)

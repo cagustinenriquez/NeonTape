@@ -68,6 +68,11 @@ class TradingApp(Protocol):
         """Back to the values the run started with."""
         ...
 
+    def choose_ai(self, key: str) -> ControlsView:
+        """Switch who decides from the next review on: the council or one model
+        (D35). Raises ControlsRejected for a key that isn't offered."""
+        ...
+
     def dashboard(self) -> Dashboard:
         """What a live dashboard shows besides the calls above (DESIGN.md 12.2)."""
         ...

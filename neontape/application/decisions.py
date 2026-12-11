@@ -103,6 +103,10 @@ class DecisionCycle:
         if not reason.startswith("max_hold"):
             self.request(f"exit:{symbol}", f"{symbol} was sold by the engine: {reason}")
 
+    def set_maker(self, maker: DecisionMaker) -> None:
+        """The user switched who decides (D35); a review under way finishes with the old one."""
+        self._maker = maker
+
     @property
     def maker_name(self) -> str:
         return self._maker.name
@@ -153,8 +157,9 @@ class DecisionCycle:
             journal = self._repo.get_state("ai_journal") or ""
             snap = await self._snapshots.build(triggers, self.tradable, overdue, past, journal, self._start_equity())
             self._ref_price = {c.symbol: c.price for c in snap.coins}
-            log.info("AI review (%s): asking %s", "; ".join(triggers), self._maker.name)
-            result = await self._maker.decide(snap)
+            maker = self._maker
+            log.info("AI review (%s): asking %s", "; ".join(triggers), maker.name)
+            result = await maker.decide(snap)
             self._add_cost(result.cost_usd)
             outcomes, handled = await self._act(result, snap)
             for s in overdue:
@@ -163,7 +168,7 @@ class DecisionCycle:
                     await self._trading.exit_position(s, f"max_hold reached ({why})")
                     outcomes.append(f"{s}: sold at max_hold ({why})")
             record = DecisionRecord(
-                time_ms=now, trigger="; ".join(triggers), maker=self._maker.name, model=result.model,
+                time_ms=now, trigger="; ".join(triggers), maker=maker.name, model=result.model,
                 snapshot_summary=_summary(snap), response=result.raw, outcome="\n".join(outcomes) or "no actions",
                 error=result.error, usage=result.usage, cost_usd=result.cost_usd, latency_ms=result.latency_ms)
             self._repo.save_decision(record)

@@ -43,6 +43,7 @@ const DONE = {
   '/api/stop': () => 'The run is ending. The final report is on its way.',
   '/api/controls': () => 'Settings applied. They count from now on.',
   '/api/controls/reset': () => 'Settings are back to the plan.',
+  '/api/ai': () => 'Switched. The next review uses it.',
 };
 
 async function post(path, body) {
@@ -122,6 +123,9 @@ const App = {
     function applyControls(path, body) {
       run(path, body).then((data) => { if (data) panel.value = false; });
     }
+    function chooseAI(key) {             // takes effect at once; the panel stays open
+      run('/api/ai', { choice: key });
+    }
     function cancel(id) {
       run(id === 'all' ? '/api/cancel-all' : '/api/cancel', id === 'all' ? undefined : { order_id: id });
     }
@@ -141,7 +145,7 @@ const App = {
 
     const s = computed(() => state.value);
     return {
-      state, task, toasts, arming, link, panel, dismiss, submit, applyControls, cancel, stop,
+      state, task, toasts, arming, link, panel, dismiss, submit, applyControls, chooseAI, cancel, stop,
       open: (mode, symbol) => { task.value = { mode, symbol }; },
       status: computed(() => s.value.status),
       report: computed(() => final.value || s.value.report),
@@ -206,7 +210,7 @@ const App = {
 
       <Transition name="pop">
         <ControlsPanel v-if="panel && state.controls" :controls="state.controls" :coins="status.coins" :quote="quote"
-                       @close="panel = false" @submit="applyControls"/>
+                       @close="panel = false" @submit="applyControls" @choose="chooseAI"/>
       </Transition>
 
       <div class="toasts" aria-live="polite">

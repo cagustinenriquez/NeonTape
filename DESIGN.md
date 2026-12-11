@@ -140,6 +140,18 @@ Stop-loss and take-profit levels are stored with the position and executed by th
 ### 5.7 AI errors
 If the AI response is invalid, refused (`stop_reason == "refusal"`), times out or fails, the cycle counts as **hold**, the error is logged, and the next trigger tries again. The AI's output is untrusted input: its schema, symbols and amounts are validated before the risk check.
 
+### 5.8 Council (M8, D34)
+With `provider = "council"` several decision makers deliberate on each review; by default **Claude Opus 5.5** and **DeepSeek V4.1 Flash** (via OpenRouter). A trade happens only if **all members agree**.
+- **Round 1:** every member gets the same snapshot and answers on its own, at the same time.
+- An action's key is its type and coin (or order id for a cancel); holds don't count. If every member's set of keys is the same, the council has agreed.
+- **Round 2, only on disagreement:** every member gets the snapshot again plus the other members' round-1 answers (actions, reasons and journal, unnamed) and the rule that only actions every member proposes will be made. Each gives a final answer.
+- **Result:** the actions every member proposes in its final answer. The first member (the chair) supplies each action's details; a buy spends the smallest amount proposed. Everything else is dropped and logged. Nothing agreed is a **hold**. The chair's journal is kept.
+- A member that fails or refuses (5.7) makes the review a hold.
+- The combined answer goes through the usual validation and risk check. Another member's answer is untrusted AI output, shown to a model as data only.
+- One decision-log record per review: every member's answer in every round, the outcome, and the summed tokens and cost (all members). The daily AI budget covers the whole council.
+- Configuration: `[ai] council = ["anthropic:claude-opus-5-5", "openrouter:deepseek/deepseek-v4.1-flash"]` (2 to 4 members, `provider:model`), the shared `effort`; or `--ai council`. Each member needs its own credentials.
+- **Switching during a run (D35):** the Controls panel's *Who decides* row switches between the council and each of its models alone, at once, from the next review. The choices are built at startup; a model whose credentials don't work is left out (free checks, no tokens), and then the council isn't offered. Only the user switches, never the AI; each switch is listed in the report.
+
 ## 6. Simulated exchange (paper broker)
 
 - **Market orders** fill at the best **ask** (buy) or best **bid** (sell) from Binance's `bookTicker` stream, worsened by `slippage_bps`. v1 assumes the top of the book is deep enough; depth-based slippage comes later.
@@ -245,7 +257,7 @@ Every report shows all three comparisons. The benchmark only decides which one c
 | `ExchangeRulesProvider` | `binance_rest` (`exchangeInfo`), `static` (tests) |
 | `CoinListProvider` | `binance_volume` (24h ticker), `coinmarketcap`, `coingecko`, `fixed` |
 | `Broker` | `paper` (section 6). *A real broker is out of scope.* |
-| `DecisionMaker` | `claude` (Anthropic SDK, structured output), `openrouter` (any model on OpenRouter, D26), `rule_based` (simple strategy for testing the pipeline), `scripted` (tests), `council` *(M8)* |
+| `DecisionMaker` | `claude` (Anthropic SDK, structured output), `openrouter` (any model on OpenRouter, D26), `rule_based` (simple strategy for testing the pipeline), `scripted` (tests), `council` (M8: several makers deliberate, 5.8; it lives in `application/council.py` because it only combines other `DecisionMaker`s) |
 | `Repository` | `sqlite`, `memory` |
 | `Clock` | `system`, `simulated` |
 | UI (drives `TradingApp`) | `terminal` (rich), `web` (FastAPI + server-sent events). Both optional. |
@@ -413,7 +425,7 @@ The dashboard has a **Controls** panel: sliders and fields that change part of t
 - **Checks:** the same bounds as `plan.toml` (section 10), including the rules across settings (`max_trade_pct` ≤ `max_position_pct`, `min_hold` < `max_hold`). Values may be looser or stricter than the plan. A rejected change changes nothing.
 - **Applying:** the panel sends all values at once with **Apply**, after showing what changes. **Reset to plan** restores the values the run started with. Changes last for this run only; `plan.toml` is never written.
 - **Record:** every applied change is logged and listed in the session report ("Settings changed"), so results under mixed settings can be read correctly.
-- **API:** `POST /api/controls` (any of the settings above; the rest stay) and `POST /api/controls/reset`; the `state` event carries the current values, the plan's values and the list of changes.
+- **API:** `POST /api/controls` (any of the settings above; the rest stay) , `POST /api/controls/reset` and `POST /api/ai {"choice": key}` (who decides, D35); the `state` event carries the current values, the plan's values and the list of changes.
 - The terminal has no controls command yet.
 
 ## 13. Milestones
@@ -429,7 +441,7 @@ The dashboard has a **Controls** panel: sliders and fields that change part of t
 | M5 | Reports and terminal UI | Metrics and baselines from section 8, the three benchmarks and the verdict (7.3), terminal dashboard | done for the MVP: end-of-run report (the terminal dashboard follows the MVP) |
 | M6 | Web dashboard | Web UI with the same functions as the terminal | done (D29) |
 | M7 | Backtesting | Download historical candles, replay feed, simulated clock | todo |
-| M8 | Council | Several AI decision makers whose votes are combined | todo |
+| M8 | Council | Several AI decision makers whose votes are combined (5.8) | done (D34) |
 
 ### 13.1 MVP
 
@@ -481,6 +493,8 @@ Backtesting note: with an LLM, every simulated review is a real, paid API call. 
 | D31 | 2026-12-11 | **Controls panel** (section 12.3), the user's request: change AI behaviour, risk limits, timing and the AI budget during a run. The user chose all four groups, changes for this run only (never written to `plan.toml`), and limits that may be loosened as far as `plan.toml` itself allows. **Domain:** `Plan` gained `preferences` (`AIPreferences`: risk appetite, activity, focus, avoid, note; neutral by default, set only from the panel for now); `domain/controls.py` holds `Controls` (the adjustable values), their checks and the description of a change. Its bounds must match `config.py`. **Ports changed:** `TradingApp` gained `controls()`, `update_controls()` and `reset_controls()`. `Snapshot` gained `preferences`, shown to the AI as the user's preferences. `SessionReport` gained `setting_changes`. Running parts (risk manager, trading service, decision cycle, snapshot builder) receive the new plan when a change is applied. Name chosen to avoid confusion with manual approval (5.5). |
 | D32 | 2026-12-11 | Risk appetite in the Controls panel has **five steps**: very cautious, cautious, balanced, bold, very bold (the user asked for two more). Each step other than balanced adds one sentence to the AI's instructions; none of them changes a risk limit. |
 | D33 | 2026-12-11 | **Speed** (the user's aim: as much profit as possible in as little time). Two parts. **Pace in the report:** the result spread evenly over the run, in % per hour and % per day (simple, not compounded), shown for runs of at least 1 hour, so runs of different lengths can be compared; it is not a forecast. **Speed preference** in the Controls panel: patient, normal (default), fast. Fast tells the AI that time matters (prefer setups that can reach their take-profit within hours, sell positions that aren't moving) and reminds it that every round trip pays fees; patient tells it not to trade just to be active. No risk limit changes; to sell sooner the user lowers `min_hold`. `AIPreferences` gained `speed`; `SessionReport` gained `hours`, `pct_per_hour` and `pct_per_day`. |
+| D34 | 2026-12-11 | **Council** (M8, section 5.8), the user's request: Claude Opus 5.5 and DeepSeek V4.1 Flash deliberate. The user chose **all members must agree** (any disagreement left after round 2 means no trade) and a **second round only on disagreement** (cheaper). It is a `DecisionMaker` built from other `DecisionMaker`s, so the port is unchanged. **Snapshot gained `peer_answers`** (the other members' round-1 decisions, shown in round 2). Cost: an Opus review with about 46k input tokens is about 0.15-0.25 USD, so a council review is about 100 times a DeepSeek review; the daily budget still caps it. |
+| D35 | 2026-12-11 | **Switch between one AI and the council during a run** (the user's request), in the Controls panel. The choices are the council and each member alone (plus the plan's model if it isn't a member), built at startup when their credentials work. **Port changed:** `TradingApp` gained `choose_ai(key)`; `ControlsView` gained `ai_choice` and `ai_choices` (`AIChoice`); `DecisionCycle` gained `set_maker`. Web: `POST /api/ai {"choice": key}`. |
 
 ## 15. Open questions
 

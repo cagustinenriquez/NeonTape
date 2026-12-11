@@ -19,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from neontape.application.app import PaperTradingApp
+from neontape.application.council import CouncilDecisionMaker
 from neontape.application.decisions import DecisionCycle
 from neontape.application.market_data import MarketDataService
 from neontape.application.market_state import MarketState
@@ -28,9 +29,10 @@ from neontape.application.snapshot import SnapshotBuilder
 from neontape.application.trading import TradingService
 from neontape.application.universe import UniverseService, keep_universe_fresh
 from neontape.config import (
-    DEFAULT_MODELS, KNOWN_PRICES, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
+    DEFAULT_MODELS, KNOWN_PRICES, AIModelSettings, AIProvider, AppConfig, PlanError, format_duration, format_span, load_config, model_fits, parse_duration, parse_ui,
 )
 from neontape.domain.account import Account
+from neontape.domain.controls import AIChoice
 from neontape.domain.decision import ModelPrice
 from neontape.domain.market import MarketError
 from neontape.domain.plan import ApprovalMode, UniverseSource
@@ -94,6 +96,11 @@ def apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
         ai = cfg.ai
         provider = AIProvider(args.ai) if args.ai is not None else ai.provider
         model = args.model or ai.model
+        if provider == AIProvider.COUNCIL:
+            if args.model is not None:
+                raise SetupError("--model doesn't apply to the council; set its members with [ai] council "
+                                 "in plan.toml (see plan.example.toml)")
+            model = AIProvider.COUNCIL.value
         if args.model is None and not model_fits(provider, model):     # e.g. --ai anthropic with an OpenRouter plan
             model = DEFAULT_MODELS.get(provider, model)
         price = ai.price
@@ -152,6 +159,10 @@ def _describe_ai(cfg: AppConfig) -> str:
         return "none (manual trading only)"
     if ai.provider == AIProvider.RULE_BASED:
         return "rule_based (simple built-in rules, free; for testing the pipeline)"
+    if ai.provider == AIProvider.COUNCIL:
+        names = " + ".join(m.model for m in ai.members)
+        return (f"council of {names} (effort {ai.effort.value}; a trade needs all of them), budget "
+                f"{budget.max_cost_per_day_usd} USD/day, at least {budget.min_seconds_between_reviews} s between reviews")
     if ai.provider == AIProvider.OPENROUTER:
         return (f"{ai.model} via OpenRouter (effort {ai.effort.value}), budget {budget.max_cost_per_day_usd} "
                 f"USD/day, at least {budget.min_seconds_between_reviews} s between reviews")
@@ -162,7 +173,10 @@ def _describe_ai(cfg: AppConfig) -> str:
 async def _check_decision_maker(maker: DecisionMaker | None) -> None:
     from neontape.adapters.ai.claude import ClaudeDecisionMaker
     from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
-    if isinstance(maker, ClaudeDecisionMaker):
+    if isinstance(maker, CouncilDecisionMaker):
+        for m in maker.members:
+            await _check_decision_maker(m)
+    elif isinstance(maker, ClaudeDecisionMaker):
         try:
             log.info("AI: %s is ready", await maker.check())
         except Exception as e:
@@ -186,6 +200,51 @@ def _decision_maker(cfg: AppConfig) -> DecisionMaker | None:
     if ai.provider == AIProvider.RULE_BASED:
         from neontape.adapters.ai.rule_based import RuleBasedDecisionMaker
         return RuleBasedDecisionMaker()
+    if ai.provider == AIProvider.COUNCIL:
+        return CouncilDecisionMaker([_member(m) for m in ai.members])
+    return _member(ai)
+
+
+def _choice_key(cfg: AppConfig) -> str:
+    return AIProvider.COUNCIL.value if cfg.ai.provider == AIProvider.COUNCIL else cfg.ai.model
+
+
+async def _ai_choices(cfg: AppConfig, maker: DecisionMaker | None) -> list[tuple[AIChoice, DecisionMaker]]:
+    """Who the user may switch to during the run (D35): the council and each model
+    alone. Models other than the starting one are offered only if their
+    credentials work (free checks, no tokens); otherwise they're left out."""
+    ai = cfg.ai
+    if maker is None or ai.provider not in (AIProvider.ANTHROPIC, AIProvider.OPENROUTER, AIProvider.COUNCIL):
+        return []
+    singles: dict[str, DecisionMaker] = {}
+    if isinstance(maker, CouncilDecisionMaker):
+        singles = {m.model: d for m, d in zip(ai.members, maker.members)}
+    else:
+        singles[ai.model] = maker
+    missing = []
+    for m in ai.members:
+        if m.model in singles:
+            continue
+        try:
+            d = _member(dataclasses.replace(m, effort=ai.effort))
+            await _check_decision_maker(d)
+            singles[m.model] = d
+        except SetupError as e:
+            missing.append(f"{m.model}: {str(e).splitlines()[0]}")
+    if missing:
+        log.info("AI switch: the council is not offered (%s)", "; ".join(missing))
+    choices: list[tuple[AIChoice, DecisionMaker]] = []
+    if isinstance(maker, CouncilDecisionMaker):
+        choices.append((AIChoice(AIProvider.COUNCIL.value, "Council: " + " + ".join(singles)), maker))
+    elif not missing:
+        council = CouncilDecisionMaker([singles[m.model] for m in ai.members])
+        names = " + ".join(m.model for m in ai.members)
+        choices.append((AIChoice(AIProvider.COUNCIL.value, "Council: " + names), council))
+    choices += [(AIChoice(model, f"{model} alone"), d) for model, d in singles.items()]
+    return choices
+
+
+def _member(ai: AIModelSettings) -> DecisionMaker:
     if ai.provider == AIProvider.OPENROUTER:
         from neontape.adapters.ai.openrouter import OpenRouterDecisionMaker
         key = os.environ.get(OPENROUTER_KEY_ENV, "").strip()
@@ -288,6 +347,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
     quote, source = plan.account.quote_asset, plan.universe.source
     maker = _decision_maker(cfg)
     await _check_decision_maker(maker)
+    ai_choices = await _ai_choices(cfg, maker)
     clock = SystemClock()
     repo = SqliteRepository(db)
     market: BinanceMarket | MockMarket = MockMarket(quote) if mock else BinanceMarket(plan.market.endpoint)
@@ -338,6 +398,7 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
             app.ai = DecisionCycle(plan, trading, maker, SnapshotBuilder(plan, trading, market.feed, clock), repo,
                                    clock, universe.symbols, start_equity=lambda: app.start_equity)
             service.listeners.append(app.ai.on_market_event)
+            app.set_ai_choices(ai_choices, _choice_key(cfg))
 
         feed = asyncio.create_task(service.run(), name="market-feed")
         tasks.append(feed)
@@ -404,9 +465,11 @@ async def run_session(cfg: AppConfig, *, mock: bool, db: Path, summary: str) -> 
         if web is not None:
             await web.close()
         await market.aclose()
-        closer = getattr(maker, "aclose", None)
-        if closer is not None:
-            await closer()
+        leaves: list[DecisionMaker | None] = [m for _, m in ai_choices if not isinstance(m, CouncilDecisionMaker)]
+        for m in leaves or [maker]:
+            closer = getattr(m, "aclose", None)
+            if closer is not None:
+                await closer()
         repo.close()
 
 
