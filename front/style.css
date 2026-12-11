@@ -241,7 +241,8 @@ button, input { font: inherit; color: inherit; }
 .gauge__track--day i.low { background: var(--coral); }
 .gauge small, .rate, .alert { font-size: 12px; font-weight: 600; color: var(--ink-soft); }
 .rate { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; margin: 4px 0 14px; }
-.dots { display: inline-flex; gap: 4px; }
+.dots { display: flex; flex-wrap: wrap; gap: 4px; grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+.rate b { grid-column: 2; grid-row: 1; }
 .dots i { width: 13px; height: 13px; border: 2px solid var(--ink); border-radius: 50%; background: #fff; }
 .dots i.on { background: var(--yellow); }
 .alert { padding: 8px 12px; border: 2px dashed var(--ink); border-radius: 12px; background: var(--paper); }
@@ -370,8 +371,9 @@ button, input { font: inherit; color: inherit; }
 /* Coins table: fixed columns so the Buy button always stays inside the panel; the name may wrap. */
 .table--coins { table-layout: fixed; }
 .table--coins th:nth-child(2) { width: 30%; } .table--coins th:nth-child(3) { width: 26%; }
-.table--coins th:nth-child(4) { width: 62px; }
+.table--coins th:nth-child(4) { width: 66px; }
 .table--coins td { overflow-wrap: anywhere; }
+.table--coins .btn { white-space: nowrap; overflow-wrap: normal; padding: 3px 9px; }
 .table--coins .who { display: flex; max-width: 100%; white-space: normal; }
 .who__text { display: grid; min-width: 0; line-height: 1.15; }
 .who__text small { margin-left: 0; }
