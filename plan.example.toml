@@ -52,7 +52,7 @@ min_seconds_between_reviews = 120
 
 [triggers]                       # defaults come from the style
 # candle_close      = "1h"       # review when a candle of this size closes
-# price_move_pct    = "3"        # ...or when the price moves this much
+# price_move_pct    = "3"        # ...or when a held coin's price moves this much
 # heartbeat_minutes = 240        # ...or at least this often
 
 [approval]

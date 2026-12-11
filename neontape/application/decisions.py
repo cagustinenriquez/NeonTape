@@ -78,6 +78,10 @@ class DecisionCycle:
                 self._last_boundary = boundary
                 self.request("candle", f"a {self._plan.triggers.candle_close} candle closed")
         elif isinstance(event, Trade):
+            # Only held coins: the rest are seen at every candle close, and a volatile coin
+            # nobody holds would otherwise trigger review after review (D28).
+            if event.symbol not in self._trading.account.positions:
+                return
             ref = self._ref_price.get(event.symbol)
             if ref is None:
                 self._ref_price[event.symbol] = event.price
